@@ -67,16 +67,19 @@ public partial class TopUpController
             return await ExistingStripeCheckout(stripe, request.SessionId);
         await RememberCountry(user, country, options);
         await declarations.Record(options, user, plan, request);
-        var trialDays = await trials.DaysFor(options, plan, user, priced.Discount);
-
+        var trialDays = await trials.DaysFor(options, plan, user);
+        // A coupon update can disappear on a Managed Payments trial. Use the actual first-period price at Checkout
+        // so the first charge is correct even if no webhook is delivered before billing starts.
+        var discountedTrial = trialDays != null && priced.First < priced.Recurring;
         var checkout = new StripeSubscriptionCheckout(user, plan,
-            SubscriptionPricing.ToCents(priced.Recurring), // gross for direct sales, net for Managed Payments (see SubscriptionPrice)
+            SubscriptionPricing.ToCents(discountedTrial ? priced.First : priced.Recurring),
             SubscriptionService.IntervalWeeks(plan.OwnershipSeconds).Value, mode, country,
             options?.SuccessUrl ?? config["DEFAULT:SUCCESS_URL"], options?.CancelUrl ?? config["DEFAULT:CANCEL_URL"],
             options?.UserEmail, options?.DiscountCode, options?.CreatorCode, request.Id, SubscriptionPricing.ToCents(priced.First),
-            Region: region, RenewalPlan: priced.RenewalPlan,
-            RenewalUnitAmountCents: priced.Renewal is decimal renewal ? SubscriptionPricing.ToCents(renewal) : null,
-            AccountUrl: await StripeAccountUrl(plan), TrialDays: trialDays, TrialEndsAt: DateTime.UtcNow.AddDays(trialDays ?? 0));
+            Region: region, RenewalPlan: discountedTrial ? priced.RenewalPlan ?? plan : priced.RenewalPlan,
+            RenewalUnitAmountCents: discountedTrial || priced.Renewal != null ? SubscriptionPricing.ToCents(priced.Following) : null,
+            AccountUrl: await StripeAccountUrl(plan), TrialDays: trialDays, TrialEndsAt: DateTime.UtcNow.AddDays(trialDays ?? 0),
+            DiscountedTrial: discountedTrial);
         var session = await FailRequestOnError(request, () => CreateStripeSubscriptionSession(stripe, checkout, vatBasisPoints), priced.Discount);
         request.SessionId = session.Id;
         request.CoinAmount = plan.Cost;
@@ -117,7 +120,7 @@ public partial class TopUpController
             return await ExistingPayPalApproval(paypal, request.SessionId, plan);
         await RememberCountry(user, country, options);
         await declarations.Record(options, user, plan, request);
-        var trialDays = await trials.DaysFor(options, plan, user, priced.Discount);
+        var trialDays = await trials.DaysFor(options, plan, user);
         var created = await FailRequestOnError(request,
             () => CreateApprovablePayPalSubscription(paypal, plan, priced, user, options, trialDays), priced.Discount);
         var approve = ApproveLink(created);

@@ -55,6 +55,7 @@ public partial class SubscriptionService
         && snapshot.PriceId != null && snapshot.PriceId != subscription.ProviderPlanId && snapshot.UnitAmount != null
         && snapshot.Status is "active" or "past_due" && !snapshot.HasPendingUpdate
         && StripePlans.SlugOf(snapshot) == subscription.Product.Slug && !InFirstLongTerm(subscription)
+        && !BillsRegularStripePrice(subscription, snapshot)
         && !ExtensionBlocksPlanChange(subscription, DateTime.UtcNow);
 
     /// <summary>"currency", "interval", "higher" or <see cref="LowerForeignPrice"/>; null when the terms did not change</summary>

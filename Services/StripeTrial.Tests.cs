@@ -162,6 +162,65 @@ public class StripeTrialTests : DirectSubscriptionTestBase
     }
 
     [Test]
+    public async Task DiscountedTrialChargesTheAgreedPriceAndSchedulesTheSamePlanAtItsRegularPrice()
+    {
+        metadata[Keys.FirstPriceCents] = metadata[Keys.PriceCents] = "1159";
+        metadata[Keys.RenewalProductSlug] = bazaarPro.Slug;
+        metadata[Keys.RenewalPriceCents] = "1546";
+        remote = Snapshot("trialing", trialEnd) with { UnitAmount = 1159 };
+        var firstTermEnd = trialEnd.AddSeconds(FourWeeks);
+        var scheduleAttempts = 0;
+        stripe.Setup(s => s.ScheduleRenewal(It.IsAny<StripeSubscriptionSnapshot>(), It.IsAny<StripeRenewalRequest>()))
+            .ReturnsAsync((StripeSubscriptionSnapshot _, StripeRenewalRequest request) =>
+            {
+                Assert.That((request.PlanSlug, request.UnitAmount, request.TermEnd), Is.EqualTo((bazaarPro.Slug, 1546L, firstTermEnd)));
+                if (++scheduleAttempts == 1)
+                    throw new InvalidOperationException("temporary Stripe failure");
+                return "sub_sched_1";
+            });
+        var service = Service(stripe.Object);
+        await Record(service, await service.StripeCheckoutCompleted(Session()));
+        Assert.That(publishedPayments.Single().SubscriptionFirstChargeAmount, Is.EqualTo(11.59m));
+        Assert.That(publishedPayments.Single().SubscriptionRenewalAmount, Is.EqualTo(15.46m));
+        Assert.That(scheduleAttempts, Is.Zero, "the trial does not count as a paid term");
+
+        remote = Snapshot("active", firstTermEnd) with { UnitAmount = 1159 };
+        var first = Invoice("in_1", "subscription_cycle", 1159);
+        await Record(service, await service.StripeInvoicePaid(first));
+        Assert.That(await Grants("stripe-invoice-in_1"), Is.EqualTo(1));
+        Assert.That((await Subscription("sub_1")).RenewalScheduleId, Is.Null);
+        Assert.That(await service.ConvertDueRenewals(), Is.EqualTo(1));
+        Assert.That((await Subscription("sub_1")).RenewalScheduleId, Is.EqualTo("sub_sched_1"));
+
+        metadata[Keys.PriceCents] = "1546";
+        remote = Snapshot("active", firstTermEnd.AddSeconds(FourWeeks)) with { PriceId = "price_regular", ScheduleId = "sub_sched_1", Interval = "week", IntervalCount = 4 };
+        await Record(service, await service.StripeInvoicePaid(Invoice("in_3", "subscription_cycle", 1546)));
+        await Record(service, await service.StripeInvoicePaid(Invoice("in_2", "subscription_update", 1546)));
+        Assert.That(await Grants("stripe-invoice-in_2"), Is.EqualTo(1), "a delayed phase-change invoice grants after another renewal arrived first");
+        Assert.That(await Grants("stripe-invoice-in_3"), Is.EqualTo(1));
+        var renewed = await Subscription("sub_1");
+        Assert.That(renewed.Product.Slug, Is.EqualTo(bazaarPro.Slug));
+        Assert.That(renewed.PriceCents, Is.EqualTo(1546));
+        Assert.That(renewed.RenewalPriceCents, Is.Null);
+        Assert.That((await service.StripeInvoicePaid(first)).IsRenewal, Is.False, "a late first-invoice redelivery is still a first payment");
+    }
+
+    [Test]
+    public async Task TheFirstInvoiceRecoversAMissedTrialStart()
+    {
+        trialEnd = DateTime.UtcNow.AddMinutes(-1);
+        remote = Snapshot("active", trialEnd.AddSeconds(FourWeeks)) with { Created = trialEnd.AddDays(-3) };
+        var service = Service(stripe.Object);
+
+        var outcome = await service.StripeInvoicePaid(Invoice("in_1", "subscription_cycle", 1546));
+
+        Assert.That(outcome.FollowsTrial, Is.True);
+        Assert.That(await Grants("stripe-invoice-in_1"), Is.EqualTo(1));
+        Assert.That(await db.TrialUsages.CountAsync(), Is.EqualTo(1));
+        stripe.Verify(s => s.GetCardCountry("in_1"), Times.Once);
+    }
+
+    [Test]
     public async Task TheFirstPaymentAfterTheTrialMustChargeTheAgreedPrice()
     {
         var service = Service(stripe.Object);

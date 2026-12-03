@@ -32,7 +32,8 @@ public record StripeSubscriptionCheckout(
     string AccountUrl = null, // where the disclosure says to cancel (StripeSubscriptionDisclosure.AccountUrlFor), null: SkyCofl's
     int? TrialDays = null, // free trial before the first payment (SubscriptionTrials), null: none
     DateTime? TrialEndsAt = null, // the trial end as of the session's creation (the disclosure's first charge date)
-    string CustomerId = null);
+    string CustomerId = null,
+    bool DiscountedTrial = false);
 
 /// <summary>
 /// Radar reads the seller from Customer metadata because subscription Checkout cannot set PaymentIntent metadata.
@@ -63,10 +64,9 @@ public record StripeManagedSettings(string TaxCode, string TaxBehavior)
 /// Builds subscription-mode checkout sessions. Direct and Managed Payments sessions have separate builders:
 /// Managed Payments rejects many parameters (tax collection, payment method selection, address collection,
 /// invoice settings, ...), so it only gets the small set it accepts plus tax_code/tax_behavior.
-/// The price is always inline price_data holding the recurring price; a "first payment only" code is a one-time
-/// coupon (<see cref="StripeFirstPaymentCoupon"/>), every other code lowers the unit amount.
-/// 13 and 52 week plans carry their 4-week renewal plan and price in the metadata; a subscription schedule moves the
-/// subscription to it once the first term is paid (<see cref="StripeRenewalSchedule"/>).
+/// A "first payment only" code uses a one-time coupon outside a trial. In a trial it lowers the inline unit price.
+/// 13-week and 52-week plans and discounted trials carry the 4-week renewal terms in metadata. A subscription
+/// schedule applies those terms after the first payment (<see cref="StripeRenewalSchedule"/>).
 /// Both modes charge exactly what this service priced. A trial (<see cref="SubscriptionTrials"/>) is subscription_data.trial_period_days
 /// in both modes: Checkout still collects the payment method, the first payment is charged when the trial ends.
 /// </summary>
@@ -136,9 +136,9 @@ public static class StripeSubscriptionCheckoutBuilder
             Recurring = new SessionLineItemPriceDataRecurringOptions { Interval = "week", IntervalCount = checkout.IntervalWeeks },
             ProductData = new SessionLineItemPriceDataProductDataOptions
             {
-                Name = checkout.Plan.Title,
+                Name = StripeSubscriptionDisclosure.LineItemTitle(checkout, taxBehavior),
                 // 13/52 week plans: the renewal terms, so Stripe's "per 52 weeks" price line is not the only renewal statement
-                Description = StripeSubscriptionDisclosure.LineItemDescription(checkout)
+                Description = StripeSubscriptionDisclosure.LineItemDescription(checkout, taxBehavior)
                     ?? (string.IsNullOrWhiteSpace(checkout.Plan.Description) ? null : checkout.Plan.Description),
                 TaxCode = taxCode,
                 Metadata = new Dictionary<string, string> { [Keys.ProductSlug] = checkout.Plan.Slug }
@@ -157,7 +157,7 @@ public static class StripeSubscriptionCheckoutBuilder
             [Keys.Mode] = checkout.Mode == StripeCheckoutMode.Managed ? "managed" : "direct",
             [Keys.PaymentRequestId] = checkout.PaymentRequestId.ToString()
         };
-        if (checkout.FirstPaymentCents < checkout.UnitAmountCents)
+        if (checkout.DiscountedTrial || checkout.FirstPaymentCents < checkout.UnitAmountCents)
             metadata[Keys.FirstPriceCents] = checkout.FirstPaymentCents.ToString();
         AddIfSet(metadata, Keys.Country, checkout.Country);
         AddIfSet(metadata, Keys.Region, checkout.Region);

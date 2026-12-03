@@ -116,6 +116,31 @@ public class PayPalTrialTests : DirectSubscriptionTestBase
     }
 
     [Test]
+    public async Task DiscountedSaleAfterTheCodeEndsRecoversATrialApprovedInTime()
+    {
+        var start = DateTime.UtcNow.AddDays(-3);
+        checkout.ExpiresAt = start.AddHours(1);
+        checkout.Amount = 11.59m;
+        checkout.RecurringAmount = 15.46m;
+        remote.StartTime = start.ToString("o");
+        remote.StatusUpdateTime = start.ToString("o");
+        remote.BillingInfo.LastPayment = new PayPalLastPayment { Time = DateTime.UtcNow.ToString("o") };
+        remote.BillingInfo.NextBillingTime = DateTime.UtcNow.AddSeconds(FourWeeks).ToString("o");
+        await db.SaveChangesAsync();
+        var service = PayPalService();
+
+        var outcome = await service.PayPalSaleCompleted(Sale("SALE-1", "11.59"));
+
+        Assert.That(outcome.FollowsTrial, Is.True);
+        Assert.That((await Subscription("I-SUB")).PriceCents, Is.EqualTo(1546));
+        Assert.That(await Grants("paypal-sale-SALE-1"), Is.EqualTo(1));
+        Assert.That(await RefundMark("paypal", "SALE-1"), Is.Null);
+        paypal.Verify(p => p.Cancel("I-SUB", It.IsAny<string>()), Times.Never);
+        Assert.That(await service.PayPalSaleCompleted(Sale("SALE-2", "15.46")), Is.Not.Null);
+        Assert.That(await Grants("paypal-sale-SALE-2"), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task APlainPlanHasNoTrial()
     {
         remote = Remote("P-PLAIN", lastPayment: new PayPalLastPayment { Time = DateTime.UtcNow.ToString("o") });

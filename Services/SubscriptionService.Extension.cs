@@ -326,7 +326,7 @@ public partial class SubscriptionService
         subscription.CurrentTermEndsAt = subscription.EndsAt ?? subscription.RenewsAt;
         if (!IsDirectSubscription(subscription))
             return;
-        var renewalCents = InFirstLongTerm(subscription) ? subscription.RenewalPriceCents : subscription.PriceCents;
+        var renewalCents = AgreedRenewalPrice(subscription);
         subscription.RenewalPrice = MajorUnits(renewalCents, subscription.Currency);
         subscription.ExtensionTaxTreatment = PriceTaxTreatment(subscription);
         var booked = await HasBookedExtension(subscription, DateTime.UtcNow);

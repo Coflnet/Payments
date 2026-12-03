@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Coflnet.Payments.Models;
+using Coflnet.Payments.Services;
 using Coflnet.Payments.Services.Subscriptions;
 using Microsoft.EntityFrameworkCore;
 using Moq;
@@ -149,23 +150,32 @@ public partial class SubscriptionCheckoutControllerTests
         Assert.That(created.SubscriptionData.TrialPeriodDays, Is.EqualTo(3));
     }
 
-    /// <summary>
-    /// A "first payment only" code is a one-time coupon at Stripe, which the trial's zero invoice would use up (a duration=once coupon
-    /// is used by the first finalized invoice): such a checkout gets the discount and no trial. Codes on every payment keep the trial.
-    /// </summary>
-    [TestCase(DiscountCode.FirstPaymentOnly, null)]
-    [TestCase("forever", 3)]
-    public async Task AFirstPaymentOnlyCodeReplacesTheTrial(string duration, int? expected)
+    [TestCase("DE", DiscountCode.FirstPaymentOnly, 1159L, 1546L)]
+    [TestCase("NO", DiscountCode.FirstPaymentOnly, 974L, 1299L)]
+    [TestCase("DE", "forever", 1159L, null)]
+    public async Task TrialCheckoutSetsTheDiscountedPriceBeforeStripeCanCharge(string country, string duration, long first, long? renewal)
     {
         await BazaarPro();
         db.DiscountCodes.Add(new DiscountCode { Code = "GTA6", AmountType = "percent", Amount = 25, SubscriptionOnly = true, Duration = duration, IsActive = true });
         await db.SaveChangesAsync();
 
-        var response = await Controller("DE", TrialsOn).StripeSubscribe("buyer", "l_bazaarpro", TrialOptions("DE", discount: "GTA6"));
+        var response = await Controller(country, TrialsOn).StripeSubscribe("buyer", "l_bazaarpro", TrialOptions(country, discount: "GTA6"));
 
-        Assert.That(created.SubscriptionData.TrialPeriodDays, Is.EqualTo(expected));
-        Assert.That(response.TrialDays, Is.EqualTo(expected));
-        Assert.That(created.Discounts?.Count ?? 0, Is.EqualTo(expected == null ? 1 : 0));
+        Assert.That(created.SubscriptionData.TrialPeriodDays, Is.EqualTo(3));
+        Assert.That(response.TrialDays, Is.EqualTo(3));
+        Assert.That(created.Discounts, Is.Null.Or.Empty, "the zero invoice does not need a coupon");
+        Assert.That(created.LineItems.Single().PriceData.UnitAmount, Is.EqualTo(first));
+        Assert.That(created.SubscriptionData.Metadata.GetValueOrDefault(SubscriptionService.StripeMetadata.RenewalPriceCents), Is.EqualTo(renewal?.ToString()));
+        if (renewal != null)
+        {
+            Assert.That(created.SubscriptionData.Metadata[SubscriptionService.StripeMetadata.RenewalProductSlug], Is.EqualTo("l_bazaarpro"));
+            Assert.That(created.LineItems.Single().PriceData.ProductData.Description, Does.StartWith("After the free trial"));
+            if (created.ManagedPayments?.Enabled == true)
+            {
+                Assert.That(created.LineItems.Single().PriceData.ProductData.Description, Does.Contain("before tax"));
+                Assert.That(created.LineItems.Single().PriceData.ProductData.Name, Does.EndWith("(first 4 paid weeks, then 12.99 EUR before tax every 4 weeks)"));
+            }
+        }
     }
 
     /// <summary>
@@ -224,6 +234,20 @@ public partial class SubscriptionCheckoutControllerTests
         Assert.That((await db.PayPalPlans.SingleAsync()).ProductSlug, Is.EqualTo("l_bazaarpro+trial3d"));
         Assert.That((paypalRequest.TrialDays, paypalRequest.Price, paypalRequest.RecurringPrice), Is.EqualTo(((int?)3, 15.46m, (decimal?)15.46m)));
         Assert.That((await db.PaymentRequests.SingleAsync()).Amount, Is.EqualTo(15.46m), "the first sale after the trial must charge it");
+    }
+
+    [Test]
+    public async Task PayPalTrialKeepsTheDiscountOnItsFirstPaidCycle()
+    {
+        await BazaarPro();
+        db.DiscountCodes.Add(new DiscountCode { Code = "GTA6", AmountType = "percent", Amount = 25, SubscriptionOnly = true,
+            Duration = DiscountCode.FirstPaymentOnly, IsActive = true });
+        await db.SaveChangesAsync();
+
+        var response = await Controller("DE", TrialsOn).PayPalSubscribe("buyer", "l_bazaarpro", TrialOptions("DE", discount: "GTA6"));
+
+        Assert.That(response.TrialDays, Is.EqualTo(3));
+        Assert.That((paypalRequest.TrialDays, paypalRequest.Price, paypalRequest.RecurringPrice), Is.EqualTo(((int?)3, 11.59m, (decimal?)15.46m)));
     }
 
     [Test]

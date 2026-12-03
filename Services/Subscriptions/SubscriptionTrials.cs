@@ -49,15 +49,12 @@ public sealed class SubscriptionTrials
 
     /// <summary>
     /// The trial days a new subscription checkout of <paramref name="plan"/> gets, null for none: the request asks for one, trials
-    /// are on, the plan (not a slot bundle) is of a trial line, no "first payment only" code applies (it would be spent on the
-    /// trial's zero invoice at Stripe, see docs/direct-subscriptions.md "Trials") and the buyer never used the line.
+    /// are on, the plan (not a slot bundle) is of a trial line, and the buyer never used the line.
     /// The length is the requested one capped at <see cref="MaxDays"/>.
     /// </summary>
-    public async Task<int?> DaysFor(TopUpOptions options, TopUpProduct plan, User user, ValidatedDiscount discount)
+    public async Task<int?> DaysFor(TopUpOptions options, TopUpProduct plan, User user)
     {
         if (options?.EnableTrial != true || !Enabled || plan.SlotCount > 0 || options.TrialLengthDays < 1)
-            return null;
-        if (discount?.Duration == DiscountCode.FirstPaymentOnly)
             return null;
         var line = planLines.LineOf(await WithGroups(plan));
         if (!Lines.Contains(line) || await HasUsedLine(user, line))
