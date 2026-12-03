@@ -26,7 +26,7 @@ public partial class SubscriptionService
         public const string ProductId = "productId";
         /// <summary>The recurring price</summary>
         public const string PriceCents = "priceCents";
-        /// <summary>The price of the first invoice, set when a "first payment only" code lowers it (a one-time coupon)</summary>
+        /// <summary>The first paid price when a first-payment-only code lowers it</summary>
         public const string FirstPriceCents = "firstPriceCents";
         public const string Mode = "mode";
         public const string Country = "country";
@@ -141,6 +141,9 @@ public partial class SubscriptionService
         await GrantStripeTrial(subscription, snapshot);
         if (IsTrialStartInvoice(invoice))
             return await StripeTrialInvoice(subscription, snapshot, invoice);
+        if (invoice.NormalizedBillingReason == "renewal" && subscription.TrialEndsAt == null
+            && snapshot.TrialEnd is DateTime trialEnd && trialEnd <= invoice.Created && StripeTrialDays(snapshot) is int days)
+            await GrantTrialAccess(subscription, trialEnd, days, snapshot.Created);
         // The invoice of a switch to a longer term pays that term ("updated", but neither a proration nor a renewal)
         if (await StripeTermSwitchOf(subscription, snapshot, invoice) is SubscriptionTermSwitch termSwitch)
             return await GrantStripeTermSwitch(subscription, snapshot, invoice, termSwitch);
@@ -154,7 +157,7 @@ public partial class SubscriptionService
             "initial" or "renewal" => await GrantStripeInvoice(subscription, snapshot, invoice, extension),
             // The first 4-week invoice after the renewal schedule's phase change (Stripe does not document its billing reason),
             // or the first invoice of the extension term the buyer opted in to
-            "updated" when BillsRenewalPlan(subscription, StripePlans.SlugOf(snapshot)) || extension
+            "updated" when BillsRenewalPlan(subscription, StripePlans.SlugOf(snapshot)) || BillsRegularStripePrice(subscription, snapshot) || extension
                 => await GrantStripeInvoice(subscription, snapshot, invoice, extension),
             "updated" => await RecordStripeProration(subscription, snapshot, invoice),
             _ => await RejectStripeInvoice(subscription, invoice, $"unexpected billing reason {invoice.BillingReason}")
@@ -171,17 +174,21 @@ public partial class SubscriptionService
         if (!await ReconcileStripePlan(subscription, snapshot))
             return await RejectStripeInvoice(subscription, invoice,
                 $"Stripe bills plan {StripePlans.SlugOf(snapshot)}, which is no valid change from {subscription.Product.Slug}");
-        var rejection = StripeAmountRejection(subscription, snapshot, invoice, extension);
-        if (rejection != null)
-            return await RejectStripeInvoice(subscription, invoice, rejection);
         // The first payment after a trial (billing reason "renewal") is the subscription's first payment: checked and confirmed like one
         var followsTrial = await FollowsTrial(subscription, reference);
+        var rejection = StripeAmountRejection(subscription, snapshot, invoice, extension, followsTrial);
+        if (rejection != null)
+            return await RejectStripeInvoice(subscription, invoice, rejection);
         var first = invoice.NormalizedBillingReason == "initial" || followsTrial;
         var evidence = await StripeEvidence(subscription, snapshot, invoice, first);
         if (first && !await AcceptsDirectBuyer(subscription, invoice, evidence))
             return null;
         if (!followsTrial)
+        {
             WarnOnLongRenewal(subscription, invoice, extension);
+            if (HasIntroductoryStripePrice(subscription))
+                logger.LogError("Stripe subscription {SubscriptionId} renewed at its introductory price; retrying the renewal schedule", subscription.ExternalId);
+        }
         if (await GrantPaidPeriod(subscription.User.ExternalId, (TopUpProduct)subscription.Product, subscription.ExternalId, reference) && first)
             await RecordDoubleSubscription(subscription.User.ExternalId, (TopUpProduct)subscription.Product, SubscriptionProviders.Stripe, subscription.ExternalId);
         subscription.PaymentAmount = StripeAmounts.FromMinorUnits(invoice.AmountPaid, invoice.Currency).ToString("0.00", CultureInfo.InvariantCulture) + " " + invoice.Currency?.ToUpperInvariant();
@@ -202,7 +209,7 @@ public partial class SubscriptionService
     private async Task<SubscriptionPaymentOutcome> PeriodOutcome(UserSubscription subscription, StripeSubscriptionSnapshot snapshot,
         StripeInvoiceInfo invoice, PaymentEvidence evidence, bool extension, bool followsTrial)
     {
-        var outcome = StripeOutcome(subscription, snapshot, invoice, AgreedAmount(subscription, snapshot, invoice, extension))
+        var outcome = StripeOutcome(subscription, snapshot, invoice, AgreedAmount(subscription, snapshot, invoice, extension, followsTrial))
             with { Evidence = evidence, IsProration = false };
         if (followsTrial)
             outcome = outcome with { IsRenewal = false, FollowsTrial = true };
@@ -288,6 +295,12 @@ public partial class SubscriptionService
     private async Task<bool> ReconcileStripePlan(UserSubscription subscription, StripeSubscriptionSnapshot snapshot)
     {
         var slug = StripePlans.SlugOf(snapshot);
+        if (BillsRegularStripePrice(subscription, snapshot))
+        {
+            subscription.PriceCents = subscription.RenewalPriceCents;
+            // Keep the plan marker for a delayed invoice generated by the phase change.
+            subscription.RenewalPriceCents = null;
+        }
         if (slug == null || slug == subscription.Product.Slug)
             return true;
         if (BillsRenewalPlan(subscription, slug))
@@ -307,22 +320,22 @@ public partial class SubscriptionService
 
     /// <summary>The agreed amount of an invoice in major units of the subscription's currency (null when unknown)</summary>
     private static decimal? AgreedAmount(UserSubscription subscription, StripeSubscriptionSnapshot snapshot, StripeInvoiceInfo invoice,
-        bool extension) =>
-        AgreedCents(subscription, snapshot, invoice, extension) is long cents ? StripeAmounts.FromMinorUnits(cents, subscription.Currency) : null;
+        bool extension, bool followsTrial) =>
+        AgreedCents(subscription, snapshot, invoice, extension, followsTrial) is long cents ? StripeAmounts.FromMinorUnits(cents, subscription.Currency) : null;
 
     /// <summary>
     /// What an invoice must charge: the recurring price, except the first invoice of a "first payment only" code,
-    /// which the checkout's one-time coupon lowers to the discounted price (checkout metadata), and the first invoice of an
+    /// whose price is recorded in checkout metadata, and the first invoice of an
     /// extension term, which charges the price the extension was booked at.
     /// </summary>
     private static long? AgreedCents(UserSubscription subscription, StripeSubscriptionSnapshot snapshot, StripeInvoiceInfo invoice,
-        bool extension)
+        bool extension, bool followsTrial)
     {
         if (extension)
             return subscription.ExtensionPriceCents;
-        if (invoice.NormalizedBillingReason == "initial"
+        if ((invoice.NormalizedBillingReason == "initial" || followsTrial)
             && long.TryParse(snapshot.Metadata.GetValueOrDefault(StripeMetadata.FirstPriceCents), out var first)
-            && first < subscription.PriceCents)
+            && (followsTrial || first < subscription.PriceCents))
             return first;
         return subscription.PriceCents;
     }
@@ -332,11 +345,11 @@ public partial class SubscriptionService
     /// buyer's local currency (Adaptive Pricing), so only the plan is verified for those.
     /// </summary>
     private static string StripeAmountRejection(UserSubscription subscription, StripeSubscriptionSnapshot snapshot, StripeInvoiceInfo invoice,
-        bool extension)
+        bool extension, bool followsTrial)
     {
         if (subscription.ManagedPayments)
             return null;
-        var agreed = AgreedCents(subscription, snapshot, invoice, extension);
+        var agreed = AgreedCents(subscription, snapshot, invoice, extension, followsTrial);
         if (agreed == null || invoice.Total != agreed)
             return $"total {invoice.Total} differs from the agreed price {agreed}";
         if (!string.Equals(invoice.Currency, subscription.Currency, StringComparison.OrdinalIgnoreCase))
@@ -457,7 +470,11 @@ public partial class SubscriptionService
     {
         var existing = await FindProviderSubscription(SubscriptionProviders.Stripe, snapshot.Id);
         if (existing != null)
+        {
+            if (existing.RenewalProduct == null && StripeTrialDays(snapshot) != null)
+                await ApplyCheckoutRenewalTerms(existing, snapshot.Metadata);
             return existing;
+        }
         var metadata = snapshot.Metadata;
         var userId = metadata.GetValueOrDefault(StripeMetadata.UserId);
         var product = await PlanBySlug(metadata.GetValueOrDefault(StripeMetadata.ProductSlug));
@@ -487,18 +504,25 @@ public partial class SubscriptionService
     }
 
     /// <summary>
-    /// The renewal terms the checkout showed (13/52 week plans). Missing or invalid ones are determined later
+    /// The renewal terms the checkout showed for long terms or a discounted first four weeks. Missing long-term terms are determined later
     /// (<see cref="EnsureRenewalTerms"/>) like those of subscriptions sold before the 4-week renewal.
     /// </summary>
     private async Task ApplyCheckoutRenewalTerms(UserSubscription subscription, IReadOnlyDictionary<string, string> metadata)
     {
-        if (!SubscriptionRenewal.ContinuesAsFourWeeks(subscription.Product))
+        if (!long.TryParse(metadata.GetValueOrDefault(StripeMetadata.RenewalPriceCents), out var cents))
             return;
-        var renewal = await PlanBySlug(metadata.GetValueOrDefault(StripeMetadata.RenewalProductSlug));
-        if (!SubscriptionRenewal.IsRenewalOf(subscription.Product, renewal, planLines)
-            || !long.TryParse(metadata.GetValueOrDefault(StripeMetadata.RenewalPriceCents), out var cents))
+        var slug = metadata.GetValueOrDefault(StripeMetadata.RenewalProductSlug);
+        if (SubscriptionRenewal.ContinuesAsFourWeeks(subscription.Product))
+        {
+            var renewal = await PlanBySlug(slug);
+            if (!SubscriptionRenewal.IsRenewalOf(subscription.Product, renewal, planLines))
+                return;
+            subscription.RenewalProduct = renewal;
+        }
+        else if (slug == subscription.Product.Slug && metadata.ContainsKey(SubscriptionTrials.MetadataKey) && cents > subscription.PriceCents)
+            subscription.RenewalProduct = subscription.Product;
+        else
             return;
-        subscription.RenewalProduct = renewal;
         subscription.RenewalPriceCents = cents;
     }
 

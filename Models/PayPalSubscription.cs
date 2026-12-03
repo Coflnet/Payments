@@ -16,6 +16,7 @@ public class PayPalSubscription
     [DataMember(Name = "create_time")] public string CreateTime { get; set; }
     /// <summary>When the first billing cycle starts (an extension starts when the term it extends ends)</summary>
     [DataMember(Name = "start_time")] public string StartTime { get; set; }
+    [DataMember(Name = "status_update_time")] public string StatusUpdateTime { get; set; }
     [DataMember(Name = "billing_info")] public PayPalBillingInfo BillingInfo { get; set; }
     [DataMember(Name = "subscriber")] public PayPalSubscriber Subscriber { get; set; }
     [DataMember(Name = "links")] public List<PayPalLink> Links { get; set; }

@@ -70,13 +70,20 @@ public partial class SubscriptionService
         if (await PayPalPlans.TrialDays(remote.PlanId, (TopUpProduct)subscription.Product) is not int days)
             return null;
         var start = ParseTime(remote.StartTime) ?? DateTime.UtcNow;
-        if (subscription.TrialEndsAt == null && remote.Status == "ACTIVE" && !await HasGrantedPeriod(subscription))
-        {
-            await GrantTrialAccess(subscription, ParseTime(remote.BillingInfo?.NextBillingTime) ?? start.AddDays(days), days, start);
-            await ApplyPayPalState(subscription, remote);
-            await context.SaveChangesAsync();
-        }
+        await RecordPayPalTrial(subscription, remote, days, start);
         return await TrialConfirmation(subscription, days, await PayPalCheckoutRequestId(subscription), new TrialStart(start));
+    }
+
+    private async Task RecordPayPalTrial(UserSubscription subscription, PayPalSubscription remote, int days, DateTime start)
+    {
+        if (subscription.TrialEndsAt != null || (remote.Status != "ACTIVE" && remote.BillingInfo?.LastPayment == null)
+            || await HasGrantedPeriod(subscription))
+            return;
+        // If a sale arrived first, NextBillingTime already points to a paid renewal.
+        var next = remote.BillingInfo?.LastPayment == null ? ParseTime(remote.BillingInfo?.NextBillingTime) : null;
+        await GrantTrialAccess(subscription, next ?? start.AddDays(days), days, start);
+        await ApplyPayPalState(subscription, remote);
+        await context.SaveChangesAsync();
     }
 
     /// <summary>
@@ -104,6 +111,9 @@ public partial class SubscriptionService
                     $"PayPal sale {sale.Id} of {remote.Id}, a refused extension of a subscription that could no longer be extended");
                 return null;
             }
+            if (subscription.TrialEndsAt == null && await PayPalPlans.TrialDays(remote.PlanId, (TopUpProduct)subscription.Product) is int days
+                && ParseTime(remote.StartTime) is DateTime start)
+                await RecordPayPalTrial(subscription, remote, days, start);
             var outcome = await GrantPayPalSale(subscription, sale, PayerCountry(remote));
             // After the grant, so a cancelled subscription ends with the period this sale paid for.
             await ApplyPayPalState(subscription, remote);
@@ -198,10 +208,10 @@ public partial class SubscriptionService
         await AdoptPreviousSlots(subscription);
         await AdoptSwitchedAccess(subscription);
         var first = await IsFirstGrantedPayment(subscription, reference);
+        await SwitchToRecurringPrice(subscription);
         if (await GrantPaidPeriod(subscription.User.ExternalId, (TopUpProduct)subscription.Product, await AccessHolder(subscription), reference) && first)
             await RecordDoubleSubscription(subscription.User.ExternalId, (TopUpProduct)subscription.Product, SubscriptionProviders.PayPal, subscription.ExternalId);
         subscription.PaymentAmount = sale.Amount.Total + " " + sale.Amount.Currency;
-        await SwitchToRecurringPrice(subscription);
         await context.SaveChangesAsync();
         return await PayPalOutcome(subscription, sale, payerCountry);
     }
@@ -231,6 +241,8 @@ public partial class SubscriptionService
             .Select(r => r.RecurringAmount).FirstOrDefaultAsync();
         if (recurring != null)
             subscription.PriceCents = SubscriptionPricing.ToCents(recurring.Value);
+        if (subscription.RenewalProduct == null)
+            subscription.RenewalPriceCents = null;
     }
 
     /// <summary>
@@ -313,7 +325,7 @@ public partial class SubscriptionService
         }
         if (!IsPastApproval(remote.Status))
             return null; // fulfil only once the buyer approved and PayPal activated the subscription
-        if (ApprovedAfterCodeExpired(request, remote))
+        if (await ApprovedAfterCodeExpired(request, remote, plan))
         {
             await RejectExpiredCheckout(remote, request);
             return null;
@@ -348,7 +360,11 @@ public partial class SubscriptionService
     {
         var plan = (TopUpProduct)subscription.Product;
         if (!SubscriptionRenewal.ContinuesAsFourWeeks(plan))
+        {
+            if (request.RecurringAmount is decimal recurring)
+                subscription.RenewalPriceCents = SubscriptionPricing.ToCents(recurring);
             return;
+        }
         if (await PayPalPlans.RenewalWeeks(planId, plan) != SubscriptionRenewal.RenewalWeeks)
         {
             logger.LogWarning("PayPal subscription {SubscriptionId} is on plan {PlanId}, which renews every {Weeks} weeks; it can not continue every 4 weeks without the payer's approval",
@@ -365,14 +381,16 @@ public partial class SubscriptionService
 
     /// <summary>
     /// A checkout priced with a discount code must be approved before the code expired plus <see cref="ExpiredCodeGrace"/>.
-    /// The first payment is the best evidence of the approval time; without it, now.
+    /// On a trial, the first payment can arrive after the offer expired even though the buyer approved it in time.
     /// </summary>
-    private static bool ApprovedAfterCodeExpired(PaymentRequest request, PayPalSubscription remote)
+    private async Task<bool> ApprovedAfterCodeExpired(PaymentRequest request, PayPalSubscription remote, TopUpProduct plan)
     {
         if (request.ExpiresAt is not DateTime expiry)
             return false;
-        var approved = ParseTime(remote.BillingInfo?.LastPayment?.Time) ?? DateTime.UtcNow;
-        return approved > expiry + ExpiredCodeGrace;
+        var approved = await PayPalPlans.TrialDays(remote.PlanId, plan) != null
+            ? ParseTime(remote.StartTime) ?? ParseTime(remote.StatusUpdateTime)
+            : ParseTime(remote.BillingInfo?.LastPayment?.Time);
+        return (approved ?? DateTime.UtcNow) > expiry + ExpiredCodeGrace;
     }
 
     /// <summary>

@@ -31,6 +31,22 @@ public partial class SubscriptionService
     private static bool BillsRenewalPlan(UserSubscription subscription, string billedSlug) =>
         InFirstLongTerm(subscription) && billedSlug != null && billedSlug == subscription.RenewalProduct.Slug;
 
+    private static bool HasIntroductoryStripePrice(UserSubscription subscription) =>
+        subscription.RenewalProduct?.Id == subscription.Product.Id && subscription.RenewalPriceCents > subscription.PriceCents;
+
+    internal static long? AgreedRenewalPrice(UserSubscription subscription) =>
+        InFirstLongTerm(subscription) || HasIntroductoryStripePrice(subscription)
+            || (subscription.ProviderSlug == SubscriptionProviders.PayPal && subscription.RenewalProduct == null)
+            ? subscription.RenewalPriceCents ?? subscription.PriceCents
+            : subscription.PriceCents;
+
+    private static bool BillsRegularStripePrice(UserSubscription subscription, StripeSubscriptionSnapshot snapshot) =>
+        HasIntroductoryStripePrice(subscription) && StripePlans.SlugOf(snapshot) == subscription.Product.Slug
+        && snapshot.UnitAmount == subscription.RenewalPriceCents && snapshot.IntervalWeeks == SubscriptionRenewal.RenewalWeeks
+        && string.Equals(snapshot.Currency, subscription.Currency, StringComparison.OrdinalIgnoreCase)
+        && snapshot.Metadata.TryGetValue(StripeMetadata.PriceCents, out var value) && long.TryParse(value, out var price)
+        && price == subscription.RenewalPriceCents;
+
     /// <summary>Whether a period of this subscription was granted already (its first term is paid)</summary>
     private Task<bool> HasGrantedPeriod(UserSubscription subscription) => context.FiniteTransactions
         .AnyAsync(t => t.SubscriptionId == subscription.ExternalId && t.User.Id == subscription.User.Id);
@@ -70,6 +86,8 @@ public partial class SubscriptionService
     /// </summary>
     private async Task UpdateRenewalTerms(UserSubscription subscription, TopUpProduct target)
     {
+        if (HasIntroductoryStripePrice(subscription))
+            (subscription.RenewalProduct, subscription.RenewalPriceCents) = (null, null);
         if (subscription.RenewalProduct == null || !SubscriptionRenewal.ContinuesAsFourWeeks(target))
             return;
         var terms = await RenewalTermsOf(subscription, target);
@@ -106,7 +124,7 @@ public partial class SubscriptionService
     }
 
     /// <summary>
-    /// Attaches the schedule that moves a paid 13 or 52 week Stripe subscription to its 4-week renewal price when its term ends
+    /// Attaches the schedule that moves a paid long or discounted introductory Stripe term to its regular 4-week renewal
     /// </summary>
     private async Task ScheduleStripeRenewal(UserSubscription subscription, StripeSubscriptionSnapshot snapshot)
     {
@@ -127,7 +145,8 @@ public partial class SubscriptionService
     /// and is not moved by our schedule yet
     /// </summary>
     internal static bool AwaitsStripeRenewalSchedule(UserSubscription subscription, StripeSubscriptionSnapshot snapshot) =>
-        SubscriptionRenewal.ContinuesAsFourWeeks(subscription.Product)
+        (SubscriptionRenewal.ContinuesAsFourWeeks(subscription.Product) || HasIntroductoryStripePrice(subscription))
+        && !BillsRegularStripePrice(subscription, snapshot)
         && (snapshot.Status is "active" or "past_due")
         && !snapshot.CancelAtPeriodEnd && snapshot.CancelAt == null && !snapshot.HasPendingUpdate
         && snapshot.CurrentPeriodEnd != null
@@ -183,7 +202,8 @@ public partial class SubscriptionService
         var schedule = await StripeApi.GetSchedule(snapshot.ScheduleId);
         if (schedule.IsRenewalSchedule)
             return true;
-        return SubscriptionRenewal.ContinuesAsFourWeeks(subscription.Product) && !schedule.HasForeignPhases;
+        return (SubscriptionRenewal.ContinuesAsFourWeeks(subscription.Product) || HasIntroductoryStripePrice(subscription))
+            && !schedule.HasForeignPhases;
     }
 
     /// <summary>
@@ -224,8 +244,8 @@ public partial class SubscriptionService
     }
 
     /// <summary>
-    /// Converts the 13 and 52 week Stripe subscriptions that are not moved to their 4-week renewal yet (sold before it
-    /// existed, or a webhook failed) and checks the scheduled ones again shortly before their renewal. Returns how many were
+    /// Schedules Stripe long terms and discounted introductory terms that still need to move to their regular 4-week renewal.
+    /// Checks the scheduled ones again shortly before renewal. Returns how many were
     /// scheduled. Also reports legacy PayPal subscriptions, which can not be moved without the payer, and links PayPal extensions
     /// whose activation webhook was lost (<see cref="LinkApprovedPayPalExtensions"/>).
     /// </summary>
@@ -234,7 +254,8 @@ public partial class SubscriptionService
         var recheckBefore = DateTime.UtcNow.AddDays(RenewalRecheckDays);
         var ids = await context.Subscriptions
             .Where(s => s.ProviderSlug == SubscriptionProviders.Stripe && (s.Status == "active" || s.Status == "past_due")
-                && s.Product.OwnershipSeconds > SubscriptionRenewal.MaxFourWeekSeconds
+                && (s.Product.OwnershipSeconds > SubscriptionRenewal.MaxFourWeekSeconds
+                    || (s.RenewalProduct != null && s.Product.Id == s.RenewalProduct.Id && s.RenewalPriceCents > s.PriceCents))
                 && (s.RenewalScheduleId == null || s.RenewsAt < recheckBefore))
             .Select(s => s.ExternalId).ToListAsync(cancellation);
         var scheduled = 0;
@@ -308,7 +329,8 @@ public partial class SubscriptionService
 
     /// <summary>A 13 or 52 week subscription that will renew, billing its own plan, with the schedule we attached</summary>
     private static bool IsOurAttachedSchedule(UserSubscription subscription, StripeSubscriptionSnapshot snapshot) =>
-        SubscriptionRenewal.ContinuesAsFourWeeks(subscription.Product)
+        (SubscriptionRenewal.ContinuesAsFourWeeks(subscription.Product) || HasIntroductoryStripePrice(subscription))
+        && !BillsRegularStripePrice(subscription, snapshot)
         && (snapshot.Status is "active" or "past_due")
         && !snapshot.CancelAtPeriodEnd && snapshot.CancelAt == null && !snapshot.HasPendingUpdate
         && snapshot.CurrentPeriodEnd != null && StripePlans.SlugOf(snapshot) == subscription.Product.Slug

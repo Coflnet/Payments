@@ -167,7 +167,7 @@ public static class SubscriptionEventTerms
     private static decimal? RenewalAmount(SubscriptionPaymentOutcome outcome)
     {
         var subscription = outcome.Subscription;
-        var cents = SubscriptionService.InFirstLongTerm(subscription) ? subscription.RenewalPriceCents : subscription.PriceCents;
+        var cents = SubscriptionService.AgreedRenewalPrice(subscription);
         if (cents == null || !string.Equals(outcome.Currency, subscription.Currency, StringComparison.OrdinalIgnoreCase))
             return null;
         return StripeAmounts.FromMinorUnits(cents.Value, subscription.Currency);

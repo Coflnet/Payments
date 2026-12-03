@@ -67,7 +67,7 @@ public static class StripeSubscriptionDisclosure
     /// <summary>
     /// The trial and the first charge date. The date is the trial end as of the session's creation; a buyer who completes the session
     /// later (it stays open up to 24 hours) gets the full trial from then, so the first charge is never earlier than stated.
-    /// The first payment is the plan's price (a trial never comes with a "first payment only" code).
+    /// The Checkout unit amount is also the first charge after the trial, including any first-payment discount.
     /// </summary>
     private static string Trial(StripeSubscriptionCheckout checkout)
     {
@@ -87,11 +87,26 @@ public static class StripeSubscriptionDisclosure
             Price(checkout.UnitAmountCents, checkout), accountUrl);
     }
 
-    /// <summary>The line item description of a 13 or 52 week plan; null for 4-week plans (they keep the plan's description)</summary>
-    public static string LineItemDescription(StripeSubscriptionCheckout checkout) => checkout.RenewalUnitAmountCents is long renewal
-        ? string.Format(CultureInfo.InvariantCulture, LineItemTemplate, checkout.IntervalWeeks, SubscriptionRenewal.RenewalWeeks,
-            Price(renewal, checkout))
-        : null;
+    /// <summary>Managed trial Checkout shows the product name next to Stripe's recurring price, even when it hides the description.</summary>
+    public static string LineItemTitle(StripeSubscriptionCheckout checkout, string taxBehavior)
+    {
+        if (!checkout.DiscountedTrial || checkout.Mode != StripeCheckoutMode.Managed || checkout.RenewalUnitAmountCents is not long renewal)
+            return checkout.Plan.Title;
+        return $"{checkout.Plan.Title} (first {checkout.IntervalWeeks} paid weeks, then {LineItemRenewalPrice(checkout, renewal, taxBehavior)} every {SubscriptionRenewal.RenewalWeeks} weeks)";
+    }
+
+    /// <summary>Shows the regular renewal in hosted Checkout when it differs from the first term</summary>
+    public static string LineItemDescription(StripeSubscriptionCheckout checkout, string taxBehavior = null)
+    {
+        if (checkout.RenewalUnitAmountCents is not long renewal)
+            return null;
+        var terms = string.Format(CultureInfo.InvariantCulture, LineItemTemplate, checkout.IntervalWeeks,
+            SubscriptionRenewal.RenewalWeeks, LineItemRenewalPrice(checkout, renewal, taxBehavior));
+        return checkout.DiscountedTrial ? "After the free trial: " + terms : terms;
+    }
+
+    private static string LineItemRenewalPrice(StripeSubscriptionCheckout checkout, long renewal, string taxBehavior) =>
+        Price(renewal, checkout) + (checkout.DiscountedTrial && checkout.Mode == StripeCheckoutMode.Managed && taxBehavior != "inclusive" ? " before tax" : "");
 
     private static string Price(long cents, StripeSubscriptionCheckout checkout) =>
         StripeAmounts.FromMinorUnits(cents, checkout.Plan.CurrencyCode).ToString("0.00", CultureInfo.InvariantCulture) + " "

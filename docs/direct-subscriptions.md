@@ -31,7 +31,7 @@ direct Stripe, Stripe Managed Payments and PayPal. SkyCofl Premium has none. `Su
   need a reminder before they end under the card network rules, docs.stripe.com/billing/subscriptions/trials/manage-trial-compliance).
   The length is the requested `trialLengthDays` capped at the maximum (below 1: none). Slot bundles get none.
 - A request that does not qualify is **ignored**, the checkout proceeds without a trial: trials off, a plan of another line, the buyer used
-  the line before, a "first payment only" code (below). Refusing would break the checkout of every returning BazaarPro buyer, since
+  the line before. Refusing would break the checkout of every returning BazaarPro buyer, since
   BazaarPro-API always asks for one. The checkout response's `trialDays` (`TopUpIdResponse.TrialDays`, client 0.35.0) names the trial
   actually given (null: none), also for a reused open checkout (Stripe: session metadata `trialDays`, PayPal: the plan variant), and the
   provider's page shows it before the buyer pays. An open checkout of the same prices (10 minutes) is reused with or without a trial.
@@ -40,13 +40,12 @@ direct Stripe, Stripe Managed Payments and PayPal. SkyCofl Premium has none. `Su
   expired, also bought with coins) of any plan of the line. Premium subscribers can try BazaarPro. Abuse limit: the check is per
   Payments user, so a new account (new email) gets another trial. Both providers collect a payment method first (Stripe Checkout
   always, PayPal an approved billing agreement), which is the barrier; card fingerprints or PayPal payer ids are not compared.
-- **First payment only codes replace the trial.** A `once` code is a `duration=once` coupon on the Stripe session. Stripe: "Duration
-  defaults to `once`, which applies only to the first invoice" and "the coupon is considered used after the invoice finalizes"
-  (docs.stripe.com/billing/subscriptions/coupons, "Coupon duration"); a trial starts with a finalized zero invoice, so the coupon would be
-  spent on the trial and the first paid invoice would charge the full price, unlike what the buyer was shown. So a checkout with a `once`
-  code (e.g. the automatic `GTA6` sale) gets the discount and no trial, on both providers (PayPal could price both, but one rule keeps the
-  website's display simple). Codes on every payment (`forever`, creator codes) are in the price and keep the trial. Applying the coupon to
-  the subscription after the trial invoice would keep both; not done (a lost webhook would charge the full price).
+- A first-payment-only code can apply to the first paid period after a free trial. Stripe Checkout sets the discounted unit price
+  at signup, so the first charge stays correct if processing the trial start is delayed. There is no Stripe coupon on the trial
+  checkout. After the first payment, the existing renewal scheduler transitions to the regular 4-week price at the end of the paid
+  term, including when both terms use the same plan. If the webhook cannot install the schedule, the renewal job retries it. A checkout
+  without a trial keeps its normal one-time Stripe coupon. PayPal submits the free trial, discounted first paid cycle, and regular renewal
+  together. Recurring codes remain in every applicable payment.
 - Stripe (direct and Managed Payments): `subscription_data.trial_period_days`, metadata `trialDays`; Checkout keeps collecting the payment
   method (`payment_method_collection` stays unset = `always`, it is on Managed Payments' disallowed list anyway). Managed Payments supports
   trials: `trial_period_days` is not among its disallowed parameters (docs.stripe.com/payments/managed-payments/update-checkout), Stripe
@@ -54,7 +53,7 @@ direct Stripe, Stripe Managed Payments and PayPal. SkyCofl Premium has none. `Su
   changelog lists trial confirmation emails (2026-04-22) and trials without a payment method (2026-02-09). Try a live Managed Payments
   trial checkout before the first sale. Direct checkouts: the text next to the button starts with "Free for 3 days until 23 November 2026; cancel before
   then and nothing is charged. The first payment of 15.46 EUR is charged on 23 November 2026." (`StripeSubscriptionDisclosure.TrialTemplate`,
-  then the renewal terms). Managed Payments refuses that text (see below), Stripe's own trial line is shown there. The date is computed when the session is created; a buyer who completes it later (sessions stay open up to 24
+  then the renewal terms). Managed Payments uses Stripe's trial line and shows the regular renewal amount in the product name for discounted trials. The date is computed when the session is created; a buyer who completes it later (sessions stay open up to 24
   hours) gets the full trial from then, so the first charge is never earlier than stated.
 - PayPal: a plan variant per (plan, period, renewal, currency, trial days) that starts with a free TRIAL cycle (sequence 1, `DAY` ×
   days, price 0, one cycle), then the priced TRIAL cycle of the plan's period and the REGULAR 4-week cycle (PayPal allows two trial
@@ -66,7 +65,7 @@ direct Stripe, Stripe Managed Payments and PayPal. SkyCofl Premium has none. `Su
   `checkout.session.completed`, `customer.subscription.*` or the zero `invoice.paid`, whichever comes first; PayPal: a trial variant's
   subscription is activated before any sale) the subscription's own ownership runs until the trial end (Stripe `trial_end`, PayPal
   `next_billing_time`, capped at the checkout's days plus one), the trial is written to `TrialUsages` (buyer, plan, subscription id) and
-  `Subscriptions.TrialEndsAt` is set. No coins and no period are granted (the trial is no paid term: 13/52 week renewal schedules and
+  `Subscriptions.TrialEndsAt` is set. No coins and no period are granted (the trial is no paid term: renewal schedules and
   conversions wait for the first payment). The status is `on_trial` (PayPal too, until its first sale).
 - The zero trial invoice (Stripe `subscription_create`, total 0) is never granted, recorded or marked for a refund. A zero first invoice of a
   subscription without our trial (one added in the dashboard) is logged and ignored, and its trial grants nothing.
@@ -89,8 +88,8 @@ direct Stripe, Stripe Managed Payments and PayPal. SkyCofl Premium has none. `Su
   normal first payment event plus `SubscriptionFollowsTrial` true and `SubscriptionTrialEndsAt`. SkyEventBroker does not read the new
   fields yet: its confirmation should say "free trial until {trial end}; then {first charge} is charged, after that every {renewal weeks}
   weeks {renewal amount} until cancelled; cancel before {trial end} and nothing is charged".
-- Rollout: switch trials on only after every pod runs this release (an older pod would not grant a Stripe trial's access, and would refuse
-  the zero invoice as a wrong amount).
+- Rollout: deploy Payments to all pods before enabling trials. Deploy the API and frontend, then enable `SUBSCRIPTIONS__DIRECT_TRIAL_ENABLED`
+  for Payments and `DIRECT_TRIAL_ENABLED` for BazaarPro-API. Validate a fresh signup and the Stripe renewal schedule before enabling it for buyers.
 
 ## US direct cap (per state)
 
