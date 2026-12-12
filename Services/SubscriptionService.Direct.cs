@@ -190,6 +190,8 @@ public partial class SubscriptionService
             return request;
         request.State = PaymentRequest.Status.PAID;
         request.UpdatedAt = DateTime.UtcNow;
+        // a decline the buyer retried in the same checkout is over: the paid checkout waits for its grant (shown as processing)
+        request.FailureReason = null;
         await context.SaveChangesAsync();
         return request;
     }
@@ -199,7 +201,7 @@ public partial class SubscriptionService
     /// REFUND_PENDING payment request (keyed by the provider payment id, with the checkout country), which the pending refund
     /// metric reports and the revenue export lists (includeAllStatuses) as RefundPending.
     /// </summary>
-    private async Task MarkForManualRefund(string provider, string paymentId, UserSubscription subscription, decimal amount, string reason)
+    private async Task MarkForManualRefund(string provider, string paymentId, UserSubscription subscription, decimal amount, string currency, string reason)
     {
         logger.LogError("Paid {Provider} payment {PaymentId} was not granted and requires a manual refund: {Reason}",
             provider, paymentId, reason);
@@ -208,11 +210,16 @@ public partial class SubscriptionService
         {
             request = new PaymentRequest
             {
-                Provider = provider, SessionId = paymentId, Amount = amount, User = subscription?.User,
+                Provider = provider, SessionId = paymentId, User = subscription?.User,
                 ProductId = subscription?.Product as TopUpProduct, CreatedAt = DateTime.UtcNow
             };
             context.PaymentRequests.Add(request);
         }
+        // a request of this payment may exist already (the failed renewal of a Stripe invoice that was paid after all): it now
+        // holds what was taken, which the export lists, and its earlier failure is no reason for the refund
+        request.Amount = amount;
+        request.Currency = PaymentAttemptService.IsoCurrency(currency) ?? request.Currency;
+        request.FailureReason = null;
         // The VAT country of the sale, so the revenue export can list it without a PaymentRecord
         request.Country ??= subscription?.CheckoutCountry;
         request.CheckoutRegion ??= subscription?.CheckoutRegion;

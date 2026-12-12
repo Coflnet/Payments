@@ -59,6 +59,24 @@ public class PayPalBillingInfo
 {
     [DataMember(Name = "next_billing_time")] public string NextBillingTime { get; set; }
     [DataMember(Name = "last_payment")] public PayPalLastPayment LastPayment { get; set; }
+    /// <summary>Most recent failed charge reported by PayPal.</summary>
+    [DataMember(Name = "last_failed_payment")] public PayPalLastFailedPayment LastFailedPayment { get; set; }
+    /// <summary>Number of failed payments reported by PayPal.</summary>
+    [DataMember(Name = "failed_payments_count")] public int? FailedPaymentsCount { get; set; }
+}
+
+/// <summary>The latest failed charge of a subscription; <see cref="ReasonCode"/> is PayPal's (PAYMENT_DENIED, PAYER_CANNOT_PAY, ...)</summary>
+[DataContract]
+public class PayPalLastFailedPayment
+{
+    /// <summary>Amount and currency of the failed charge.</summary>
+    [DataMember(Name = "amount")] public PayPalMoney Amount { get; set; }
+    /// <summary>Time of the failed charge.</summary>
+    [DataMember(Name = "time")] public string Time { get; set; }
+    /// <summary>PayPal reason for the failure.</summary>
+    [DataMember(Name = "reason_code")] public string ReasonCode { get; set; }
+    /// <summary>When PayPal plans to retry the charge, if scheduled.</summary>
+    [DataMember(Name = "next_payment_retry_time")] public string NextPaymentRetryTime { get; set; }
 }
 
 [DataContract]

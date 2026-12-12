@@ -108,6 +108,11 @@ namespace Coflnet.Payments.Models
         {
         }
 
+        /// <summary>The unique index over the payment requests the failure recording creates (failed renewals, CoinGate orders)</summary>
+        public const string OwnRowsUniqueIndex = "IX_PaymentRequests_SessionId_Provider_Recorded";
+        /// <summary>Which payment requests <see cref="OwnRowsUniqueIndex"/> covers (Npgsql, CockroachDB and Sqlite syntax)</summary>
+        public const string OwnRowsFilter = "\"RenewalSubscriptionId\" IS NOT NULL OR \"Provider\" = 'coingate'";
+
         /// <summary>
         /// Configures additional relations and indexes
         /// </summary>
@@ -129,6 +134,12 @@ namespace Coflnet.Payments.Models
                 entity.HasIndex(e => new { e.CreatedAt, e.SessionId });
                 entity.HasIndex(e => new { e.Provider, e.State, e.UpdatedAt });
                 entity.HasIndex(e => new { e.State, e.UpdatedAt });
+                // webhooks find the request of a checkout, a failed renewal or a CoinGate order by the provider's id
+                entity.HasIndex(e => new { e.SessionId, e.Provider });
+                // the rows the failure recording creates itself exist once per provider id, so concurrent webhooks of one failure can
+                // not create two; checkout rows are left out (they are created by the checkout, and older ones may repeat an id)
+                entity.HasIndex(e => new { e.SessionId, e.Provider }, OwnRowsUniqueIndex).IsUnique()
+                    .HasFilter(OwnRowsFilter);
             });
             modelBuilder.Entity<FiniteTransaction>(entity =>
             {

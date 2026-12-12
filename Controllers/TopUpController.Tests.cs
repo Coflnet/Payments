@@ -120,6 +120,29 @@ public class TopUpControllerTests
         Assert.That(request.CreateOnIp, Is.EqualTo(IPAddress.Parse("8.8.8.8")));
     }
 
+    [Test]
+    public async Task PayPal_TheCreatedOrderIsAStartedAttempt()
+    {
+        await using var fixture = await Fixture.Create("DE");
+
+        await fixture.Controller.CreatePayPal("207906", "p_cc_1800", new TopUpOptions { UserIp = "8.8.8.8", Locale = "de-DE" });
+
+        var attempt = await new PaymentAttemptService(fixture.Context, NullLogger<PaymentAttemptService>.Instance).Get("207906", "ORDER-1");
+        Assert.That((attempt.Provider, attempt.Reference, attempt.Kind, attempt.State, attempt.ProductSlug, attempt.Currency),
+            Is.EqualTo(("paypal", "ORDER-1", PaymentAttemptKind.TopUp, PaymentAttemptState.Started, "p_cc_1800", "EUR")));
+    }
+
+    /// <summary>A CoinGate order is recorded by its first callback (as before the attempts, opening it stores no request)</summary>
+    [Test]
+    public async Task CoinGate_OpeningAnOrderStoresNoRequest()
+    {
+        await using var fixture = await Fixture.Create("DE");
+
+        await fixture.Controller.CreateCoinGate("207906", "c_cc_1800", new TopUpOptions { Country = "DE", UserIp = "8.8.8.8" });
+
+        Assert.That(await fixture.Context.PaymentRequests.CountAsync(), Is.Zero);
+    }
+
     [TestCase("CH")]
     [TestCase("LI")]
     public async Task PayPal_BlocksSwissVatAreaIpBeforeCreatingOrder(string ipCountry)

@@ -29,16 +29,18 @@ public partial class CallbackController
         {
             case Stripe.Checkout.Session { Mode: "subscription" } session
                 when stripeEvent.Type is EventTypes.CheckoutSessionCompleted or EventTypes.CheckoutSessionAsyncPaymentSucceeded:
-                await RecordSubscriptionPayment(await subscriptionService.StripeCheckoutCompleted(session), "stripe");
+                await RecordGrantedSubscriptionPayment(await subscriptionService.StripeCheckoutCompleted(session), "stripe", new CheckoutOf(null, session.Id));
                 return true;
             case Invoice invoice when stripeEvent.Type == EventTypes.InvoicePaid:
-                await RecordSubscriptionPayment(await subscriptionService.StripeInvoicePaid(StripeInvoiceInfo.From(invoice)), "stripe");
+                await RecordGrantedSubscriptionPayment(await subscriptionService.StripeInvoicePaid(StripeInvoiceInfo.From(invoice)), "stripe",
+                    new CheckoutOf(CheckoutRequestIdOf(invoice), null));
                 return true;
             case Invoice invoice when stripeEvent.Type == EventTypes.InvoicePaymentFailed:
                 var details = invoice.Parent?.SubscriptionDetails;
                 if (details?.SubscriptionId is { } subscriptionId)
                     await subscriptionService.StripeSubscriptionChanged(subscriptionId,
                         (invoice.CustomerId, details.Metadata?.GetValueOrDefault(StripeMetadata.Mode) == "managed"));
+                await RecordStripeInvoicePaymentFailed(invoice);
                 return true;
             case Subscription subscription when stripeEvent.Type == EventTypes.CustomerSubscriptionCreated:
                 await subscriptionService.StripeSubscriptionChanged(subscription.Id,
@@ -122,6 +124,8 @@ public partial class CallbackController
             case not null when eventType.StartsWith("BILLING.SUBSCRIPTION.", StringComparison.Ordinal):
                 foreach (var outcome in await subscriptionService.PayPalSubscriptionChanged(sale.Id))
                     await RecordSubscriptionPayment(outcome, "paypal");
+                if (eventType == "BILLING.SUBSCRIPTION.PAYMENT.FAILED")
+                    await RecordPayPalSubscriptionPaymentFailed(sale.Id, webhook.Value<string>("create_time"));
                 return Ok();
             default:
                 return Ok();
@@ -157,8 +161,15 @@ public partial class CallbackController
     /// Idempotent per provider payment: the PaymentRecord is written last and marks the payment as recorded, so a
     /// webhook retried after a failure (e.g. publishing the event) records it then and a duplicate does nothing.
     /// </summary>
-    private async Task RecordSubscriptionPayment(SubscriptionPaymentOutcome outcome, string provider)
+    private Task RecordSubscriptionPayment(SubscriptionPaymentOutcome outcome, string provider) =>
+        RecordGrantedSubscriptionPayment(outcome, provider, null);
+
+    /// <param name="outcome">The grant to record, if the payment provided access.</param>
+    /// <param name="provider">Payment provider slug.</param>
+    /// <param name="checkout">The checkout's payment request or Stripe session when the webhook names it, to mark it granted</param>
+    private async Task RecordGrantedSubscriptionPayment(SubscriptionPaymentOutcome outcome, string provider, CheckoutOf checkout)
     {
+        await RecordSubscriptionAttemptSuccess(outcome, provider, checkout);
         if (outcome?.Trial != null)
         {
             await PublishTrialConfirmation(outcome, provider);

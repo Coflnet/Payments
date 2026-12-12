@@ -86,6 +86,9 @@ public partial class SubscriptionService
         await context.SaveChangesAsync();
     }
 
+    /// <summary>The subscription as PayPal reports it now (its last failed payment explains a BILLING.SUBSCRIPTION.PAYMENT.FAILED)</summary>
+    public Task<PayPalSubscription> PayPalSubscriptionDetails(string subscriptionId) => PayPalApi.Get(subscriptionId);
+
     /// <summary>
     /// PAYMENT.SALE.COMPLETED of a subscription (resource.billing_agreement_id): grants the paid period once.
     /// </summary>
@@ -101,13 +104,13 @@ public partial class SubscriptionService
             var subscription = await EnsurePayPalSubscription(remote);
             if (subscription == null)
             {
-                await MarkForManualRefund(SubscriptionProviders.PayPal, sale.Id, null, ParseMoney(sale.Amount?.Total) ?? 0,
+                await MarkForManualRefund(SubscriptionProviders.PayPal, sale.Id, null, ParseMoney(sale.Amount?.Total) ?? 0, sale.Amount?.Currency,
                     $"PayPal sale {sale.Id} of subscription {remote.Id}, which was not sold by this service");
                 return null;
             }
             if (!await LinkPayPalContinuation(subscription, remote))
             {
-                await MarkForManualRefund(SubscriptionProviders.PayPal, sale.Id, subscription, ParseMoney(sale.Amount?.Total) ?? 0,
+                await MarkForManualRefund(SubscriptionProviders.PayPal, sale.Id, subscription, ParseMoney(sale.Amount?.Total) ?? 0, sale.Amount?.Currency,
                     $"PayPal sale {sale.Id} of {remote.Id}, a refused extension of a subscription that could no longer be extended");
                 return null;
             }
@@ -201,7 +204,7 @@ public partial class SubscriptionService
         await ConvertPayPalRenewal(subscription);
         if (!PayPalSaleMatchesPrice(subscription, sale))
         {
-            await MarkForManualRefund(SubscriptionProviders.PayPal, sale.Id, subscription, paid,
+            await MarkForManualRefund(SubscriptionProviders.PayPal, sale.Id, subscription, paid, sale.Amount?.Currency,
                 $"PayPal sale {sale.Id} of {subscription.ExternalId} paid {sale.Amount?.Total} {sale.Amount?.Currency}, agreed {subscription.PriceCents} cents {subscription.Currency}");
             return null;
         }

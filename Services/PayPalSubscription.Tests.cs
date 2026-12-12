@@ -235,6 +235,18 @@ public class PayPalSubscriptionTests : DirectSubscriptionTestBase
         Assert.That(await RefundMark("paypal", "SALE-1"), Is.EqualTo(PaymentRequest.Status.REFUND_PENDING));
     }
 
+    /// <summary>A sale in a different currency must be exported in that currency.</summary>
+    [Test]
+    public async Task ManualRefundKeepsTheSaleCurrency()
+    {
+        await SeedCheckout("paypal", "I-SUB", premium, 9.69m);
+        SetSubscription();
+        Assert.That(await Post(SaleCompleted().Replace("EUR", "USD")), Is.TypeOf<OkResult>());
+
+        var request = await db.PaymentRequests.AsNoTracking().SingleAsync(r => r.SessionId == "SALE-1");
+        Assert.That((request.State, request.Amount, request.Currency), Is.EqualTo((PaymentRequest.Status.REFUND_PENDING, 9.69m, "USD")));
+    }
+
     [Test]
     public async Task DiscountedCheckoutPriceIsTheAgreedPrice()
     {
@@ -759,6 +771,30 @@ public class PayPalSubscriptionTests : DirectSubscriptionTestBase
         SetSubscription("CANCELLED");
         await Post("""{"id":"WH-C","event_type":"BILLING.SUBSCRIPTION.CANCELLED","resource":{"id":"I-SUB","status":"CANCELLED"}}""");
         Assert.That(subscription.EndsAt, Is.EqualTo((await Access("I-SUB")).Expires));
+    }
+
+    /// <summary>
+    /// Regression: a throwing failure recording answered 500 for BILLING.SUBSCRIPTION.PAYMENT.FAILED, so PayPal redelivered it;
+    /// recording is best effort and the subscription is synchronized all the same
+    /// </summary>
+    [Test]
+    public async Task ABrokenFailureRecordingDoesNotFailThePaymentFailedWebhook()
+    {
+        await SeedCheckout("paypal", "I-SUB", premium, 9.69m);
+        SetSubscription();
+        await Post(Activated);
+        SetSubscription("SUSPENDED");
+        await db.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER refuse_insert BEFORE INSERT ON PaymentRequests BEGIN SELECT RAISE(ABORT, 'recording broken'); END");
+        await db.Database.ExecuteSqlRawAsync("CREATE TRIGGER refuse_update BEFORE UPDATE OF FailureReason ON PaymentRequests "
+            + "WHEN NEW.FailureReason IS NOT NULL BEGIN SELECT RAISE(ABORT, 'recording broken'); END");
+
+        var result = await Post("""
+            {"id":"WH-F","event_type":"BILLING.SUBSCRIPTION.PAYMENT.FAILED","resource":{"id":"I-SUB","status":"SUSPENDED"}}
+            """);
+
+        Assert.That(result, Is.TypeOf<OkResult>());
+        Assert.That((await Subscription("I-SUB")).Status, Is.EqualTo("paused"), "the subscription was synchronized");
     }
 
     [Test]

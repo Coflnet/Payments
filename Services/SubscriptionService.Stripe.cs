@@ -283,7 +283,8 @@ public partial class SubscriptionService
 
     private async Task<SubscriptionPaymentOutcome> RejectStripeInvoice(UserSubscription subscription, StripeInvoiceInfo invoice, string reason)
     {
-        await MarkForManualRefund(SubscriptionProviders.Stripe, invoice.Id, subscription, StripeAmounts.FromMinorUnits(invoice.AmountPaid, invoice.Currency),
+        await MarkForManualRefund(SubscriptionProviders.Stripe, invoice.Id, subscription,
+            StripeAmounts.FromMinorUnits(invoice.AmountPaid, invoice.Currency), invoice.Currency,
             $"Stripe invoice {invoice.Id} of subscription {invoice.SubscriptionId}: {reason}");
         return null;
     }
@@ -438,15 +439,14 @@ public partial class SubscriptionService
         snapshot.UnitAmount is long unit && unit > 0 && invoice.Total >= unit
         && string.Equals(invoice.Currency, snapshot.Currency, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// The subscription invoice a refunded charge paid, null for one-time payments (credited under the payment intent id).
-    /// </summary>
-    public async Task<StripeInvoiceInfo> StripeSubscriptionInvoiceForPayment(string paymentIntentId)
+    /// <summary>The subscription invoice of a charge. Failure webhooks pass their bounded lookup.</summary>
+    public async Task<StripeInvoiceInfo> StripeSubscriptionInvoiceForPayment(string paymentIntentId,
+        Func<string, Task<StripeInvoiceInfo>> lookup = null)
     {
         if (string.IsNullOrEmpty(paymentIntentId) || stripe == null
             || await context.FiniteTransactions.AnyAsync(t => t.Reference == paymentIntentId))
             return null;
-        var invoice = await stripe.FindInvoiceByPaymentIntent(paymentIntentId);
+        var invoice = await (lookup ?? stripe.FindInvoiceByPaymentIntent)(paymentIntentId);
         return string.IsNullOrEmpty(invoice?.SubscriptionId) ? null : invoice;
     }
 

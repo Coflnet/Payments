@@ -435,7 +435,8 @@ namespace Payments.Controllers
                     MarkedAt = r.UpdatedAt > r.CreatedAt ? r.UpdatedAt : r.CreatedAt,
                     Ip = r.CreateOnIp, User = r.User == null ? null : r.User.ExternalId,
                     Product = r.ProductId == null ? null : r.ProductId.Slug,
-                    Currency = r.ProductId == null ? null : r.ProductId.CurrencyCode
+                    // a reused failed renewal holds the currency it was charged in
+                    Currency = r.Currency ?? (r.ProductId == null ? null : r.ProductId.CurrencyCode)
                 }).OrderByDescending(r => r.MarkedAt).ToListAsync();
             return requests.Select(r => new DetailedTransactionExport
             {

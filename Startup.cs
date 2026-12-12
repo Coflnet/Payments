@@ -93,6 +93,9 @@ namespace Coflnet.Payments
                         .EnableDetailedErrors()
                 );
             }
+            // own context per operation, see PaymentAttemptService
+            services.AddScoped(sp => new PaymentAttemptService(sp.GetRequiredService<DbContextOptions<PaymentContext>>(),
+                sp.GetRequiredService<ILogger<PaymentAttemptService>>()));
             services.AddScoped<TransactionService>();
             services.AddScoped<UserService>();
             services.AddScoped<Services.SubscriptionService>();

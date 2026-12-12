@@ -189,16 +189,20 @@ public class StripeSubscriptionGateway : IStripeSubscriptionGateway
         };
     }
 
-    public async Task<StripeInvoiceInfo> FindInvoiceByPaymentIntent(string paymentIntentId)
+    /// <inheritdoc />
+    public Task<StripeInvoiceInfo> FindInvoiceByPaymentIntent(string paymentIntentId) =>
+        FindInvoiceByPaymentIntent(paymentIntentId, StripeConfiguration.StripeClient);
+
+    internal static async Task<StripeInvoiceInfo> FindInvoiceByPaymentIntent(string paymentIntentId, IStripeClient client)
     {
-        var payments = await new InvoicePaymentService().ListAsync(new InvoicePaymentListOptions
+        var payments = await new InvoicePaymentService(client).ListAsync(new InvoicePaymentListOptions
         {
             Payment = new InvoicePaymentPaymentOptions { Type = "payment_intent", PaymentIntent = paymentIntentId }
         });
         var invoiceId = payments.Data.FirstOrDefault()?.InvoiceId;
         if (invoiceId == null)
             return null;
-        return StripeInvoiceInfo.From(await new InvoiceService().GetAsync(invoiceId));
+        return StripeInvoiceInfo.From(await new InvoiceService(client).GetAsync(invoiceId));
     }
 
     public Task<string> EnsureFirstPaymentCoupon(StripeCouponSpec spec)
