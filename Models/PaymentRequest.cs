@@ -121,8 +121,8 @@ public class PaymentRequest : HasId
     /// </summary>
     public int FailedTries { get; set; }
     /// <summary>
-    /// Stripe one-time checkouts: the checkout session (cs_) once <see cref="SessionId"/> was replaced by the payment intent (paid or
-    /// marked for a refund), so the buyer's lookup by the session id of the success url still finds the request.
+    /// Stripe checkout session (cs_) retained when <see cref="SessionId"/> becomes a payment intent or a first invoice
+    /// marked for a refund, so the buyer's lookup by the session id of the success url still finds the request.
     /// </summary>
     [MaxLength(75)]
     public string CheckoutSessionId { get; set; }

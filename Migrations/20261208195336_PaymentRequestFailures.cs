@@ -10,7 +10,7 @@ namespace Payments.Migrations
     {
         /// <summary>
         /// Paid subscription checkouts of earlier releases whose access was granted: their subscription (PayPal: the checkout's
-        /// subscription id; Stripe: the buyer's subscription created during the checkout) has a recorded payment or a trial.
+        /// subscription id; Stripe: the buyer's same-plan subscription created during the checkout) has a recorded payment or a trial.
         /// Checkouts whose first payment was refused or never made stay without a grant. Also in the .cockroach.sql script, which
         /// previews the count first; rerunnable (only fills unset values), so it is run again once the rollout finished.
         /// </summary>
@@ -21,7 +21,7 @@ namespace Payments.Migrations
                 SELECT 1 FROM "Subscriptions" s
                 WHERE s."ProviderSlug" = r."Provider" AND s."UserId" = r."UserId"
                   AND (s."ExternalId" = r."SessionId"
-                    OR (r."Provider" = 'stripe' AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
+                    OR (r."Provider" = 'stripe' AND s."ProductId" = r."ProductIdId" AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
                       AND GREATEST(r."UpdatedAt", r."CreatedAt") + INTERVAL '10 minutes'))
                   AND (EXISTS (SELECT 1 FROM "PaymentRecords" p WHERE p."Provider" = s."ProviderSlug" AND p."IsSubscriptionPayment"
                       AND p."ExternalTransactionId" = s."ExternalId")

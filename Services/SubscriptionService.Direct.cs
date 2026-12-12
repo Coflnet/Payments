@@ -114,7 +114,7 @@ public partial class SubscriptionService
         return (gross - vat, vat, basisPoints / 100.0);
     }
 
-    private Task<bool> IsGranted(string userId, string reference) => context.FiniteTransactions
+    internal Task<bool> IsGranted(string userId, string reference) => context.FiniteTransactions
         .AnyAsync(t => t.User.ExternalId == userId && (t.Reference == reference || t.Reference == reference + "-topup"));
 
     private async Task GrantPaidPeriodCore(string userId, TopUpProduct product, string subscriptionId, string reference, PaymentRecord payment = null)
@@ -201,11 +201,23 @@ public partial class SubscriptionService
     /// REFUND_PENDING payment request (keyed by the provider payment id, with the checkout country), which the pending refund
     /// metric reports and the revenue export lists (includeAllStatuses) as RefundPending.
     /// </summary>
-    private async Task MarkForManualRefund(string provider, string paymentId, UserSubscription subscription, decimal amount, string currency, string reason)
+    private async Task MarkForManualRefund(string provider, string paymentId, UserSubscription subscription, decimal amount, string currency,
+        string reason, int? checkoutId = null)
     {
         logger.LogError("Paid {Provider} payment {PaymentId} was not granted and requires a manual refund: {Reason}",
             provider, paymentId, reason);
         var request = await context.PaymentRequests.FirstOrDefaultAsync(r => r.Provider == provider && r.SessionId == paymentId);
+        if (request == null && checkoutId != null && subscription != null)
+        {
+            // Keep one attempt for the checkout and one invoice reference for the refund export.
+            request = await context.PaymentRequests.FirstOrDefaultAsync(r => r.Id == checkoutId && r.Provider == provider
+                && r.User.Id == subscription.User.Id && r.SessionId.StartsWith("cs_") && r.GrantedAt == null);
+            if (request != null)
+            {
+                request.CheckoutSessionId = request.SessionId;
+                request.SessionId = paymentId;
+            }
+        }
         if (request == null)
         {
             request = new PaymentRequest

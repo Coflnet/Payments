@@ -283,9 +283,11 @@ public partial class SubscriptionService
 
     private async Task<SubscriptionPaymentOutcome> RejectStripeInvoice(UserSubscription subscription, StripeInvoiceInfo invoice, string reason)
     {
+        int? checkoutId = invoice.NormalizedBillingReason == "initial"
+            && int.TryParse(invoice.SubscriptionMetadata?.GetValueOrDefault(StripeMetadata.PaymentRequestId), out var id) ? id : null;
         await MarkForManualRefund(SubscriptionProviders.Stripe, invoice.Id, subscription,
             StripeAmounts.FromMinorUnits(invoice.AmountPaid, invoice.Currency), invoice.Currency,
-            $"Stripe invoice {invoice.Id} of subscription {invoice.SubscriptionId}: {reason}");
+            $"Stripe invoice {invoice.Id} of subscription {invoice.SubscriptionId}: {reason}", checkoutId);
         return null;
     }
 

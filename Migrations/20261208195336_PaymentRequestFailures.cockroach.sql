@@ -7,7 +7,7 @@
 --
 -- Data changes only in the GrantedAt backfill UPDATE near the end: paid subscription checkouts of earlier releases whose access was
 -- granted (their subscription has a recorded payment or a trial) are marked granted, so they read as succeeded. Checkouts whose
--- first payment was refused or never made stay as they are. A Stripe checkout is matched to the buyer's Stripe subscription created
+-- first payment was refused or never made stay as they are. A Stripe checkout is matched to the buyer's same-plan Stripe subscription created
 -- during it (within ten minutes); "StripeWindowsToCheckByHand" counts the checkouts whose window holds more than one subscription of
 -- the buyer, where the match may be wrong. Read-only preview to run before this script (the same condition without the new columns,
 -- which do not exist yet and would all be empty):
@@ -24,7 +24,7 @@
 --     SELECT 1 FROM "Subscriptions" s
 --     WHERE s."ProviderSlug" = r."Provider" AND s."UserId" = r."UserId"
 --       AND (s."ExternalId" = r."SessionId"
---         OR (r."Provider" = 'stripe' AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
+--         OR (r."Provider" = 'stripe' AND s."ProductId" = r."ProductIdId" AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
 --           AND GREATEST(r."UpdatedAt", r."CreatedAt") + INTERVAL '10 minutes'))
 --       AND (EXISTS (SELECT 1 FROM "PaymentRecords" p WHERE p."Provider" = s."ProviderSlug" AND p."IsSubscriptionPayment"
 --           AND p."ExternalTransactionId" = s."ExternalId")
@@ -39,7 +39,7 @@
 --     SELECT 1 FROM "Subscriptions" s
 --     WHERE s."ProviderSlug" = r."Provider" AND s."UserId" = r."UserId"
 --       AND (s."ExternalId" = r."SessionId"
---         OR (r."Provider" = 'stripe' AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
+--         OR (r."Provider" = 'stripe' AND s."ProductId" = r."ProductIdId" AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
 --           AND GREATEST(r."UpdatedAt", r."CreatedAt") + INTERVAL '10 minutes'))
 --       AND (EXISTS (SELECT 1 FROM "PaymentRecords" p WHERE p."Provider" = s."ProviderSlug" AND p."IsSubscriptionPayment"
 --           AND p."ExternalTransactionId" = s."ExternalId")
@@ -95,7 +95,7 @@ WHERE r."State" = 5 AND r."GrantedAt" IS NULL AND r."RenewalSubscriptionId" IS N
     SELECT 1 FROM "Subscriptions" s
     WHERE s."ProviderSlug" = r."Provider" AND s."UserId" = r."UserId"
       AND (s."ExternalId" = r."SessionId"
-        OR (r."Provider" = 'stripe' AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
+        OR (r."Provider" = 'stripe' AND s."ProductId" = r."ProductIdId" AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
           AND GREATEST(r."UpdatedAt", r."CreatedAt") + INTERVAL '10 minutes'))
       AND (EXISTS (SELECT 1 FROM "PaymentRecords" p WHERE p."Provider" = s."ProviderSlug" AND p."IsSubscriptionPayment"
           AND p."ExternalTransactionId" = s."ExternalId")
@@ -107,7 +107,7 @@ WHERE r."State" = 5 AND r."GrantedAt" IS NULL AND r."RenewalSubscriptionId" IS N
     SELECT 1 FROM "Subscriptions" s
     WHERE s."ProviderSlug" = r."Provider" AND s."UserId" = r."UserId"
       AND (s."ExternalId" = r."SessionId"
-        OR (r."Provider" = 'stripe' AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
+        OR (r."Provider" = 'stripe' AND s."ProductId" = r."ProductIdId" AND s."CreatedAt" BETWEEN r."CreatedAt" - INTERVAL '10 minutes'
           AND GREATEST(r."UpdatedAt", r."CreatedAt") + INTERVAL '10 minutes'))
       AND (EXISTS (SELECT 1 FROM "PaymentRecords" p WHERE p."Provider" = s."ProviderSlug" AND p."IsSubscriptionPayment"
           AND p."ExternalTransactionId" = s."ExternalId")

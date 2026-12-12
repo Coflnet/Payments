@@ -115,13 +115,14 @@ public class PaymentRequestFailuresScriptTests
               AND "CheckoutSessionId" IS NULL AND "RenewalSubscriptionId" IS NULL
               AND "Currency" IS NULL AND "FailedTries" = 0
             """;
-        Assert.That(await command.ExecuteScalarAsync(), Is.EqualTo(3), "existing checkouts get empty failure details and zero tries");
+        Assert.That(await command.ExecuteScalarAsync(), Is.EqualTo(4), "existing checkouts get empty failure details and zero tries");
 
         command.CommandText = """
             SELECT array_agg("Id" ORDER BY "Id") FROM "PaymentRequests"
             WHERE "GrantedAt" IS NOT NULL
             """;
-        Assert.That(await command.ExecuteScalarAsync(), Is.EqualTo(new[] { 1, 2 }), "only paid and trial checkouts are granted");
+        Assert.That(await command.ExecuteScalarAsync(), Is.EqualTo(new[] { 1, 2 }),
+            "a rejected Stripe checkout must not inherit the same buyer's nearby trial on another plan");
         command.CommandText = """SELECT count(*) FROM "PaymentRequests" WHERE "GrantedAt" = "UpdatedAt" """;
         Assert.That(await command.ExecuteScalarAsync(), Is.EqualTo(2), "grants use the last checkout activity time");
 
@@ -138,22 +139,23 @@ public class PaymentRequestFailuresScriptTests
     private const string LegacyCheckouts = """
         CREATE TABLE "__EFMigrationsHistory" ("MigrationId" VARCHAR(150) PRIMARY KEY, "ProductVersion" VARCHAR(32) NOT NULL);
         CREATE TABLE "Product" ("Id" INT PRIMARY KEY, "Type" INT NOT NULL);
-        CREATE TABLE "Subscriptions" ("ProviderSlug" TEXT, "UserId" TEXT, "ExternalId" TEXT, "CreatedAt" TIMESTAMPTZ);
+        CREATE TABLE "Subscriptions" ("ProviderSlug" TEXT, "UserId" TEXT, "ExternalId" TEXT, "CreatedAt" TIMESTAMPTZ, "ProductId" INT);
         CREATE TABLE "PaymentRecords" ("Provider" TEXT, "IsSubscriptionPayment" BOOL, "ExternalTransactionId" TEXT);
         CREATE TABLE "TrialUsages" ("ExternalSubscriptionId" TEXT);
         CREATE TABLE "PaymentRequests" (
             "Id" INT PRIMARY KEY, "UserId" TEXT, "SessionId" TEXT, "Provider" TEXT, "State" INT,
             "ProductIdId" INT, "ExtendsSubscriptionId" TEXT, "CreatedAt" TIMESTAMPTZ, "UpdatedAt" TIMESTAMPTZ
         );
-        INSERT INTO "Product" VALUES (1, 1);
+        INSERT INTO "Product" VALUES (1, 1), (2, 1);
         INSERT INTO "PaymentRequests" VALUES
             (1, 'payer', 'paid', 'paypal', 5, 1, NULL, '2026-12-01', '2026-12-02'),
             (2, 'trial-user', 'trial-checkout', 'stripe', 5, 1, NULL, '2026-12-01', '2026-12-02'),
-            (3, 'unpaid-user', 'unpaid', 'paypal', 5, 1, NULL, '2026-12-01', '2026-12-02');
+            (3, 'unpaid-user', 'unpaid', 'paypal', 5, 1, NULL, '2026-12-01', '2026-12-02'),
+            (4, 'trial-user', 'rejected-checkout', 'stripe', 5, 2, NULL, '2026-12-01', '2026-12-02');
         INSERT INTO "Subscriptions" VALUES
-            ('paypal', 'payer', 'paid', '2026-12-01'),
-            ('stripe', 'trial-user', 'trial-subscription', '2026-12-01'),
-            ('paypal', 'unpaid-user', 'unpaid', '2026-12-01');
+            ('paypal', 'payer', 'paid', '2026-12-01', 1),
+            ('stripe', 'trial-user', 'trial-subscription', '2026-12-01', 1),
+            ('paypal', 'unpaid-user', 'unpaid', '2026-12-01', 1);
         INSERT INTO "PaymentRecords" VALUES ('paypal', true, 'paid');
         INSERT INTO "TrialUsages" VALUES ('trial-subscription');
         """;

@@ -202,10 +202,16 @@ public partial class CallbackController
             _logger.LogWarning("Failed Stripe invoice {InvoiceId} of {SubscriptionId} has no user, not recorded", invoice.Id, invoice.SubscriptionId);
             return;
         }
+        var reference = SubscriptionProviders.GrantReference(StripeProvider, invoice.Id);
+        if (await subscriptionService.IsGranted(userId, reference))
+            return;
         var renewal = new RecordedRequest(userId, metadata?.GetValueOrDefault(StripeMetadata.ProductSlug) ?? checkout?.ProductSlug,
             Amount: StripeAmounts.FromMinorUnits(invoice.Total, invoice.Currency), RenewalSubscriptionId: invoice.SubscriptionId,
             Currency: invoice.Currency);
         await attempts.FailRenewal(StripeKey(invoice.Id), renewal, failure);
+        // A concurrent invoice.paid may have finished before the failure row existed.
+        if (await subscriptionService.IsGranted(userId, reference))
+            await attempts.GrantRenewal(StripeKey(invoice.Id));
     }
 
     /// <summary>

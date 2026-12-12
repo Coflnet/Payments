@@ -377,6 +377,22 @@ public class PaymentAttemptWebhookTests : DirectSubscriptionTestBase
         Assert.That(await Grants("stripe-invoice-in_1"), Is.EqualTo(1));
     }
 
+    [Test]
+    public async Task AStripeCheckoutWithARejectedFirstInvoiceShowsRefundPendingAtItsSessionReference()
+    {
+        var request = await SeedCheckout("stripe", "cs_1", premium, 9.69m);
+        Assert.That(await PostStripe("checkout.session.completed", SubscriptionSession), Is.TypeOf<OkResult>());
+
+        var invoice = InvoiceJson("in_1", "subscription_create", "paid", request.Id, total: "1");
+        Assert.That(await PostStripe("invoice.paid", invoice), Is.TypeOf<OkResult>());
+
+        Assert.That((await Row("in_1")).State, Is.EqualTo(Status.REFUND_PENDING));
+        Assert.That(await attempts.Recent("buyer", 10), Has.Count.EqualTo(1));
+        Assert.That(await Grants("stripe-invoice-in_1"), Is.Zero);
+        var status = await View("cs_1");
+        Assert.That((status.Reference, status.State), Is.EqualTo(("cs_1", PaymentAttemptState.RefundPending)));
+    }
+
     /// <summary>Regression: a decline the buyer retried in the same checkout stayed on the paid checkout, which then read as failed</summary>
     [Test]
     public async Task ADeclineBeforeTheSubscriptionCheckoutCompletedIsOverWhenItIsPaid()
@@ -433,6 +449,19 @@ public class PaymentAttemptWebhookTests : DirectSubscriptionTestBase
 
         await PostStripe("invoice.paid", InvoiceJson("in_2", "subscription_cycle", "paid", request.Id));
         Assert.That((await View("in_2")).State, Is.EqualTo(PaymentAttemptState.Succeeded), "the renewal was paid after all");
+    }
+
+    [Test]
+    public async Task AStripeRenewalAlreadyGrantedDoesNotAppearFailedAfterAnOlderEventArrives()
+    {
+        var request = await SeedCheckout("stripe", "cs_1", premium, 9.69m);
+        Assert.That(await PostStripe("invoice.paid", InvoiceJson("in_1", "subscription_create", "paid", request.Id)), Is.TypeOf<OkResult>());
+        Assert.That(await PostStripe("invoice.paid", InvoiceJson("in_2", "subscription_cycle", "paid", request.Id)), Is.TypeOf<OkResult>());
+        Assert.That(await Grants("stripe-invoice-in_2"), Is.EqualTo(1));
+
+        Assert.That(await PostStripe("invoice.payment_failed", InvoiceJson("in_2", "subscription_cycle", "open", request.Id)), Is.TypeOf<OkResult>());
+
+        Assert.That((await View("in_2"))?.State, Is.Not.EqualTo(PaymentAttemptState.Failed));
     }
 
     /// <summary>Regression guard: subscriptions sold before the grant marker existed have a PAID checkout without it; their renewals are no checkout</summary>
