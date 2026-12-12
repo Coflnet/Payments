@@ -74,7 +74,7 @@ public partial class TopUpController
         var checkout = new StripeSubscriptionCheckout(user, plan,
             SubscriptionPricing.ToCents(discountedTrial ? priced.First : priced.Recurring),
             SubscriptionService.IntervalWeeks(plan.OwnershipSeconds).Value, mode, country,
-            options?.SuccessUrl ?? config["DEFAULT:SUCCESS_URL"], options?.CancelUrl ?? config["DEFAULT:CANCEL_URL"],
+            StripeSuccessUrl.WithSessionId(options?.SuccessUrl ?? config["DEFAULT:SUCCESS_URL"]), options?.CancelUrl ?? config["DEFAULT:CANCEL_URL"],
             options?.UserEmail, options?.DiscountCode, options?.CreatorCode, request.Id, SubscriptionPricing.ToCents(priced.First),
             Region: region, RenewalPlan: discountedTrial ? priced.RenewalPlan ?? plan : priced.RenewalPlan,
             RenewalUnitAmountCents: discountedTrial || priced.Renewal != null ? SubscriptionPricing.ToCents(priced.Following) : null,

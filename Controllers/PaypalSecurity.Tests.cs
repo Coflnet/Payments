@@ -21,7 +21,7 @@ using PayPalHttp;
 
 namespace Payments.Controllers;
 
-public class PaypalSecurityTests
+public partial class PaypalSecurityTests
 {
     private SqliteConnection connection;
     private PaymentContext db;
@@ -508,6 +508,8 @@ public class PaypalSecurityTests
     private sealed class FakePayPal : PayPalHttpClient
     {
         public Dictionary<string, JObject> Replies { get; } = new();
+        /// <summary>Requests PayPal refuses with an error response (path to response body)</summary>
+        public Dictionary<string, string> Errors { get; } = new();
         public List<string> Calls { get; } = new();
         public JObject VerificationBody { get; private set; }
         public string VerificationJson { get; private set; }
@@ -521,6 +523,8 @@ public class PaypalSecurityTests
                 VerificationJson = await request.Content.ReadAsStringAsync();
                 VerificationBody = JObject.Parse(VerificationJson);
             }
+            if (Errors.TryGetValue(path, out var errorBody))
+                throw new PayPalHttp.HttpException(HttpStatusCode.UnprocessableEntity, null, errorBody);
             if (!Replies.TryGetValue(path, out var reply))
                 throw new HttpRequestException("Simulated PayPal API failure: " + request.Path);
             using var content = new StringContent(reply.ToString(), Encoding.UTF8, "application/json");

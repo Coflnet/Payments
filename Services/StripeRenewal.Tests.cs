@@ -156,6 +156,34 @@ public class StripeRenewalTests : DirectSubscriptionTestBase
         Assert.That((await RefundMark("stripe", "in_2")).ToString(), Is.EqualTo(Refund));
     }
 
+    /// <summary>A renewal whose decline was recorded and that is paid later but can not be granted is the same request, now refund pending</summary>
+    [Test]
+    public async Task ARecordedRenewalFailureThatIsPaidButRefusedBecomesRefundPending()
+    {
+        var service = Service(stripe.Object);
+        await service.StripeInvoicePaid(Invoice());
+        var attempts = new PaymentAttemptService(db, Microsoft.Extensions.Logging.Abstractions.NullLogger<PaymentAttemptService>.Instance);
+        // recorded with what the failed try charged (another amount than the payment that was taken later)
+        await attempts.FailRenewal(new AttemptKey("stripe", "in_2"),
+            new RecordedRequest("buyer", "l_premium", Amount: 11.53m, RenewalSubscriptionId: "sub_1", Currency: "eur"),
+            new PaymentFailure(PaymentFailureReason.InsufficientFunds));
+        remote = Snapshot(plan: "l_premium", priceCents: 11863, scheduleId: "sub_sched_1");
+
+        Assert.That(await service.StripeInvoicePaid(Invoice("in_2", "subscription_cycle", 11863)), Is.Null);
+
+        Assert.That((await RefundMark("stripe", "in_2")).ToString(), Is.EqualTo(Refund), "one request for the invoice");
+        var status = await attempts.Get("buyer", "in_2");
+        Assert.That((status.Kind, status.State, status.Reason), Is.EqualTo((PaymentAttemptKind.SubscriptionRenewal,
+            PaymentAttemptState.RefundPending, (PaymentFailureReason?)null)), "the earlier decline is no reason for the refund");
+        var export = (await new global::Payments.Controllers.RevenueExportController(
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<global::Payments.Controllers.RevenueExportController>.Instance, db)
+            .ExportTransactions(DateTime.UtcNow.AddDays(-1), DateTime.UtcNow.AddDays(1), includeAllStatuses: true)
+            as Microsoft.AspNetCore.Mvc.OkObjectResult).Value as List<DetailedTransactionExport>;
+        var pending = export.Single(t => t.ExternalReference == "in_2");
+        Assert.That((pending.Status, pending.Amount, pending.Currency), Is.EqualTo(("RefundPending", 118.63m, "EUR")),
+            "Regression: the export listed the failed try's amount, not the payment that was taken");
+    }
+
     /// <summary>
     /// The year a checkout sells is not scheduled before it is paid (a rejected first invoice cancels the subscription)
     /// </summary>

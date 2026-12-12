@@ -267,7 +267,8 @@ Webhook endpoint `/callback/stripe` (secret `STRIPE:SIGNING_SECRET`), events: `c
 `checkout.session.async_payment_succeeded`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.created`,
 `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.pending_update_expired`,
 `customer.subscription.pending_update_applied`, `charge.refunded`, and for chargebacks `charge.dispute.created`,
-`charge.dispute.funds_withdrawn`, `charge.dispute.closed` (plus the existing one-time events).
+`charge.dispute.funds_withdrawn`, `charge.dispute.closed` (plus the existing one-time events). For payment attempts (see "Payment
+attempts" below) the endpoint also needs `charge.failed`, `checkout.session.expired` and `checkout.session.async_payment_failed`.
 
 ### Chargebacks (disputes)
 
@@ -641,7 +642,8 @@ until {ServiceEndsAtUtc}; continues every 4 weeks at {renewal amount} from {next
 ## PayPal
 
 Webhook endpoint `/callback/paypal` (id in `PAYPAL:WEBHOOK_ID`), events `BILLING.SUBSCRIPTION.*`, `PAYMENT.SALE.COMPLETED`,
-`PAYMENT.SALE.REFUNDED`, `PAYMENT.SALE.REVERSED`, and for chargebacks `CUSTOMER.DISPUTE.CREATED`, `CUSTOMER.DISPUTE.UPDATED`, `CUSTOMER.DISPUTE.RESOLVED`,
+`PAYMENT.SALE.REFUNDED`, `PAYMENT.SALE.REVERSED`, for one-time payments `PAYMENT.CAPTURE.DENIED`, `PAYMENT.CAPTURE.DECLINED`,
+`PAYMENT.CAPTURE.PENDING` (payment attempts, below), and for chargebacks `CUSTOMER.DISPUTE.CREATED`, `CUSTOMER.DISPUTE.UPDATED`, `CUSTOMER.DISPUTE.RESOLVED`,
 `PAYMENT.CAPTURE.REVERSED` (behaviour: see "Chargebacks" above; the disputed payment is the dispute's `seller_transaction_id`). The REST app needs the Subscriptions feature enabled.
 
 PayPal plans are created automatically on the first checkout of a (product slug, billing weeks, currency): a catalog product
@@ -660,7 +662,93 @@ release before the rollout and back to true afterwards. Later releases are not a
 Each sale is granted only when it matches the agreed price: the first sale the first-cycle price, later sales the recurring
 (13/52 weeks: the 4-week renewal) price.
 
+## Payment attempts
+
+Until now a failed payment left no trace: a decline was only logged and most refusals never changed any stored state, so the buyer
+who returned from a checkout could not be told what went wrong. Why a payment failed is now recorded on its `PaymentRequests` row
+(EF migration `20261208195336_PaymentRequestFailures` and the rerunnable `.cockroach.sql` beside it: nullable or defaulted columns and
+two indexes, no new table or grants). A decline only fills the failure columns: `PaymentRequest.State` is set exactly as before, so the
+anti-fraud reuse and rate limits (they count opened checkouts with `State` in `CREATED`..`PAID`), the metrics and the revenue export keep
+reading it as before. The buyer's status (`PaymentAttemptStatus`) is derived from the row by `PaymentAttemptView`.
+
+- **Columns** (`PaymentRequests`):
+  - `FailureReason` (the user-safe `PaymentFailureReason` of the last failure) and `ProviderCode` / `ProviderDeclineCode` (the raw
+    provider codes, support only, never returned);
+  - `FailedTries` (distinct failures in the checkout);
+  - `CheckoutSessionId` (the Stripe checkout session once paying replaced `SessionId` with the payment intent, so the buyer keeps
+    finding the checkout by its `cs_` id);
+  - `RenewalSubscriptionId` (marks the request of a failed subscription renewal, see below);
+  - `GrantedAt` (when the coins or the access were granted: a subscription checkout is `PAID` when the checkout completes, its access
+    comes with the first payment). Subscription checkouts paid before this release are backfilled as granted by the migration when
+    their subscription has a recorded payment or a trial (see "Database"); a checkout whose first payment was refused or never made
+    stays without it;
+  - `Currency` (the currency charged for a failed renewal, CoinGate order or manual refund, where it is not the product's; null means the
+    product's currency. Only a three-letter code is stored: a longer one such as CoinGate's `USDT` stays null, never cut to `USD`).
+- **Reference**: the provider's id that is never overwritten: the Stripe checkout session (`cs_`), the PayPal order or subscription
+  (`I-`), the CoinGate order id, and for failed renewals the Stripe invoice (`in_`), the PayPal subscription and failure time
+  (`I-...@time`) or the Lemon Squeezy invoice. Lemon Squeezy one-time checkouts are not recorded. No personal data is added.
+- **Failed renewals and CoinGate orders** get a request of their own, keyed by that reference in `SessionId` (one per reference and
+  provider: a partial unique index). Renewal requests carry `RenewalSubscriptionId` and are `FAILED` (`PAID` with `GrantedAt` once
+  the renewal is paid after all: the request of that invoice for Stripe and Lemon Squeezy; for PayPal, whose sales name no failed
+  payment, every open failure of the subscription since the previous paid sale (`PaymentRecords`, not the sale paid now) or the
+  last granted renewal, whichever is later, so failures of an earlier unpaid cycle stay failed; or `REFUND_PENDING` if a paid renewal is refused, as any manually refunded payment,
+  which then holds the amount that was taken and no failure reason); CoinGate requests
+  are created by the first callback in its end state (`FAILED`, `EXPIRED`, `CANCELED` or `PAID`). Neither is ever an open checkout, so
+  they are never reused or counted by the limits, and the checkout lookups exclude renewal requests.
+- **Recording** is best effort everywhere: an error is logged and never fails the webhook, so it never blocks crediting, never runs
+  inside the PayPal crediting transaction and never keeps the subscription sync of the same event (`invoice.payment_failed`,
+  `BILLING.SUBSCRIPTION.PAYMENT.FAILED`) from being acknowledged. It runs as single guarded `UPDATE` statements, so a concurrent
+  success is never overwritten. A checkout that is marked paid drops a decline the buyer retried after (it reads as processing
+  until granted).
+- Stripe failure handling uses a separate client with a five-second timeout per request and no retries. Each process runs up to
+  four operations at once. When all slots are busy, Payments skips the operation and logs its name at Information level.
+  This includes `ExpireSession`, so a repeat decline can leave the checkout open. Payments records known checkouts and invoices
+  with the details available. A charge that needs a lookup to identify its checkout or invoice can go unmatched.
+- **`charge.failed`**: a request found by the payment intent is paid (a late decline of an earlier try in the same checkout, left
+  alone: it no longer turns the paid request into `FAILED`) or was failed before (recorded directly). Otherwise Stripe is asked for
+  the checkout session of the intent and, only for a charge of a customer, for the subscription invoice it paid. A charge without a
+  payment intent touches no request.
+- **Kinds**: `TopUp`, `SubscriptionCheckout`, `SubscriptionRenewal`.
+- **States**: `Started` (checkout opened), `Processing`, `ActionRequired`, `Succeeded`, `Failed`, `Expired`, `Canceled`, `RefundPending`,
+  derived in this order: `REFUND_PENDING` is `RefundPending`; granted, `PAID` (subscription checkouts only once granted, before that
+  `Processing`, or `Failed` if its first payment failed) and `REFUNDED` are `Succeeded`; `FAILED` is `Failed`, `EXPIRED` is `Expired`,
+  `CANCELED` and `REJECTED` are `Canceled`; an open request with a recorded failure is `Failed` (`Expired` for an expired checkout
+  session), otherwise `PROCESSING` is `Processing`, `WAITING` is `ActionRequired`, and `Started` unless it is older than 24 hours
+  (then `Expired`, abandoned PayPal orders get no webhook). `Succeeded` and `RefundPending` are final; a late failure or expiry never
+  overwrites them. A `Failed` checkout can still succeed (the buyer retried in the same Stripe checkout); `FailedTries` counts the
+  failures (the same reason again within two minutes counts once).
+- **Reasons** (`PaymentFailureReason`): `Declined`, `InsufficientFunds`, `CardExpired`, `IncorrectDetails`, `AuthenticationFailed`,
+  `PaymentMethodNotSupported`, `TryAgainLater`, `CountryNotSupported`, `PurchaseLimitReached`, `CryptoUnderpaid`, `CheckoutExpired`,
+  `ProviderError`, `Unknown`, mapped from the provider codes by `PaymentFailureClassifier`. Suspected fraud (stolen or lost card,
+  Radar block) is only ever `Declined`.
+- **Raw provider codes** (`ProviderCode`, `ProviderDeclineCode`) are for support only and never leave the service; they stay on the row
+  after a later success (the status hides them).
+- **Endpoints** (on `TopUpApi` of the generated client): `GET /TopUp/attempts/u/{userId}?limit=10` lists the last 30 days, newest
+  first, without `Started` attempts (unless abandoned, then `Expired`), limit 1 to 20 (requests from before this release are listed
+  too); `GET /TopUp/attempts/u/{userId}/{reference}`
+  returns one attempt (also while `Started`) or 404, also for another user's reference. Stripe checkouts return to the success url
+  with `session_id={CHECKOUT_SESSION_ID}` (appended unless already present), which is the `reference` to ask for.
+- **Events**: Stripe `charge.failed` (found through the checkout session of the payment intent, or the subscription invoice),
+  `checkout.session.expired`, `checkout.session.async_payment_failed`, `invoice.payment_failed`; PayPal `CHECKOUT.ORDER.APPROVED`
+  refusals, the capture response (`INSTRUMENT_DECLINED`, `PAYER_ACTION_REQUIRED`, status), `PAYMENT.CAPTURE.DENIED/DECLINED/PENDING`,
+  `BILLING.SUBSCRIPTION.PAYMENT.FAILED` (`last_failed_payment`); CoinGate `expired`, `canceled`, `invalid`; Lemon Squeezy
+  `subscription_payment_failed`.
+
 ## Database
+
+`Migrations/20261208195336_PaymentRequestFailures` (EF) and its `.cockroach.sql` (rerunnable, apply after
+`20261121134048_GooglePlaySubscriptions` and before the deploy: every `PaymentRequests` query of the release reads the new columns) add
+the eight nullable or defaulted `PaymentRequests` columns (one `ALTER TABLE`), the `(SessionId, Provider)` lookup index and, after a
+precheck that no CoinGate request exists yet (it fails with "division by zero" otherwise, so the script stops), the partial unique index of renewal and CoinGate requests. Its only data
+change backfills `GrantedAt` of paid subscription checkouts whose access was granted: the PayPal subscription of the checkout, or the
+buyer's Stripe subscription created during the checkout (within ten minutes of it), has a recorded payment (`PaymentRecords`) or a
+trial (`TrialUsages`). The script header has a read-only count to run first, and the same count is printed before the `UPDATE`;
+`StripeWindowsToCheckByHand` counts the Stripe checkouts whose window holds more than one subscription of the buyer (the match may
+be wrong), and a second header query lists them to check by hand.
+**After the rollout finished, run that `UPDATE` once more**: until they are replaced, pods of the previous release keep marking
+subscription checkouts paid without a grant time. It only fills unset values, so running it again is safe. Stripe one-time checkouts
+paid by old pods in that window keep no `CheckoutSessionId`, so their buyers can not look them up by the checkout session.
+No grants are needed.
 
 `Migrations/20261117120348_DirectSubscriptions` (EF) and the hand-written `.cockroach.sql` beside it add the subscription columns,
 `DiscountCodes` (with `PeriodAmounts` as a JSON text column and `AutoApply`), `PayPalPlans` and `PaymentRequests.RecurringAmount`, plus the

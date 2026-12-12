@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Coflnet.Payments.Models;
 using Coflnet.Payments.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 
@@ -128,6 +129,34 @@ public class RevenueExportTests : DirectSubscriptionTestBase
             Is.EqualTo(("SALE-9", "DE", "paypal", "buyer", "11.53")));
         Assert.That(all.Select(r => r["ExternalReference"]), Does.Not.Contain("I-REJ"), "a rejected checkout took no money");
         Assert.That(all.Count(r => r["ExternalReference"] == "in_ok"), Is.EqualTo(1), "a payment with a record is not listed twice");
+    }
+
+    /// <summary>
+    /// Recorded failures are requests too: declined checkouts, failed renewals and CoinGate orders took no money and are never exported;
+    /// a failed renewal that was paid but refused later (REFUND_PENDING) is listed once, as any refund pending payment.
+    /// </summary>
+    [Test]
+    public async Task RecordedPaymentFailuresAreNotExportedUnlessTheyBecameRefundPending()
+    {
+        await SeedAllStatuses();
+        await users.GetOrCreate("buyer");
+        var attempts = new PaymentAttemptService(db, NullLogger<PaymentAttemptService>.Instance);
+        var declined = new PaymentFailure(PaymentFailureReason.Declined);
+        await attempts.FailRenewal(new AttemptKey("stripe", "in_failed"), new RecordedRequest("buyer", "l_premium", Amount: 11.53m, RenewalSubscriptionId: "sub_1"), declined);
+        await attempts.FailRenewal(new AttemptKey("stripe", "in_refused"), new RecordedRequest("buyer", "l_premium", Amount: 11.53m, RenewalSubscriptionId: "sub_1"), declined);
+        await attempts.FailCoinGate(new AttemptKey(PaymentAttemptService.CoinGate, "4242"), new RecordedRequest("buyer", Amount: 9.69m),
+            new PaymentFailure(PaymentFailureReason.CryptoUnderpaid));
+        await db.PaymentRequests.Where(r => r.SessionId == "in_refused").ExecuteUpdateAsync(s => s
+            .SetProperty(r => r.State, PaymentRequest.Status.REFUND_PENDING).SetProperty(r => r.Country, "DE")
+            .SetProperty(r => r.CreatedAt, DateTime.UtcNow.AddDays(-4)).SetProperty(r => r.UpdatedAt, DateTime.UtcNow.AddDays(-4)));
+        await db.PaymentRequests.Where(r => r.SessionId == "in_failed" || r.SessionId == "4242")
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.CreatedAt, DateTime.UtcNow.AddDays(-4)).SetProperty(r => r.UpdatedAt, DateTime.UtcNow.AddDays(-4)));
+
+        var (_, all) = await Csv(true);
+
+        var references = all.Select(r => r["ExternalReference"]).ToList();
+        Assert.That(references, Does.Not.Contain("in_failed").And.Not.Contain("4242"));
+        Assert.That(all.Single(r => r["ExternalReference"] == "in_refused")["Status"], Is.EqualTo("RefundPending"));
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Coflnet.Payments.Models;
@@ -58,13 +59,17 @@ public class CoinGateOrderProcessor
     private readonly TransactionService transactionService;
     private readonly IPaymentEventProducer paymentEventProducer;
     private readonly ILogger<CoinGateOrderProcessor> logger;
+    private readonly PaymentAttemptService attempts;
 
     public CoinGateOrderProcessor(
         PaymentContext db,
         TransactionService transactionService,
         IPaymentEventProducer paymentEventProducer,
-        ILogger<CoinGateOrderProcessor> logger)
+        ILogger<CoinGateOrderProcessor> logger,
+        PaymentAttemptService attempts = null)
     {
+        this.attempts = attempts ?? new PaymentAttemptService(db,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<PaymentAttemptService>.Instance);
         this.db = db;
         this.transactionService = transactionService;
         this.paymentEventProducer = paymentEventProducer;
@@ -84,6 +89,7 @@ public class CoinGateOrderProcessor
             // Use the CoinGate order ID as the transaction reference
             var reference = $"coingate:{order.Id}";
             await transactionService.AddTopUp(productIdNumber, userId, reference, coinAmount);
+            await RecordAttemptSuccess(order, userId, productIdNumber);
 
             await paymentEventProducer.ProduceEvent(new PaymentEvent
             {
@@ -131,7 +137,22 @@ public class CoinGateOrderProcessor
         catch (TransactionService.DupplicateTransactionException)
         {
             logger.LogInformation("CoinGate duplicate transaction for order {OrderId} ({Source})", order.OrderId, source);
+            await RecordAttemptSuccess(order, userId, productIdNumber);
             return false;
+        }
+    }
+
+    /// <summary>The coins exist: the order's payment request is paid. Best effort, it never keeps a paid order from being credited.</summary>
+    private async Task RecordAttemptSuccess(CoinGateOrder order, string userId, int productId)
+    {
+        try
+        {
+            await attempts.PaidCoinGate(new AttemptKey(PaymentAttemptService.CoinGate, order.Id.ToString(CultureInfo.InvariantCulture)),
+                new RecordedRequest(userId, ProductId: productId, Amount: order.PriceAmount, Currency: order.PriceCurrency));
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Could not record the payment attempt of CoinGate order {OrderId}", order.OrderId);
         }
     }
 

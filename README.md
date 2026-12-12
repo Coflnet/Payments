@@ -39,7 +39,9 @@ These aggregate metrics use the existing scrape endpoint and contain no user ide
 Becuase it is the esiest by default stripe is used. 
 To configure stripe get your stripe `KEY` and `SIGNING_SECRET` from stripe.com and set them as configuration. 
 (either modify appsettings.json or set the enviromentvariables `STRIPE__KEY` and `STRIPE__SIGNING_SECRET`)  
-Next create a webhook callback to `/Callback/stripe` that triggers on confirmed purchase.
+Next create a webhook callback to `/Callback/stripe` that triggers on confirmed purchase. To record why payments failed
+(see "Payment attempts" in [docs/direct-subscriptions.md](docs/direct-subscriptions.md)) it also needs `charge.failed`,
+`checkout.session.expired` and `checkout.session.async_payment_failed`.
 
 ### Stripe — Minimal API Key Permissions
 The restricted API key (`STRIPE__KEY`) needs these permissions for checkout, country validation, and subscription billing.
@@ -92,6 +94,7 @@ The code handles these webhook events (no API key needed — events carry their 
 - `CHECKOUT.ORDER.APPROVED` → triggers capture
 - `PAYMENT.CAPTURE.COMPLETED` → updates transaction reference
 - `PAYMENT.CAPTURE.REFUNDED` → reverts purchase locally
+- `PAYMENT.CAPTURE.DENIED`, `PAYMENT.CAPTURE.DECLINED`, `PAYMENT.CAPTURE.PENDING` → recorded on the order's payment request (why the payment failed, or that it is still processing)
 
 Direct subscriptions (see [docs/direct-subscriptions.md](docs/direct-subscriptions.md)) additionally use the **Subscriptions API**:
 create catalog products and billing plans (`/v1/catalogs/products`, `/v1/billing/plans`, created automatically on the first

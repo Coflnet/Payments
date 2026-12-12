@@ -633,6 +633,10 @@ namespace Payments.Migrations
                         .HasMaxLength(3)
                         .HasColumnType("character varying(3)");
 
+                    b.Property<string>("CheckoutSessionId")
+                        .HasMaxLength(75)
+                        .HasColumnType("character varying(75)");
+
                     b.Property<decimal?>("CoinAmount")
                         .HasColumnType("numeric");
 
@@ -650,6 +654,10 @@ namespace Payments.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<string>("Currency")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
                     b.Property<string>("DeviceFingerprint")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
@@ -665,6 +673,15 @@ namespace Payments.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<int>("FailedTries")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("FailureReason")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("GrantedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Locale")
                         .HasMaxLength(5)
                         .HasColumnType("character varying(5)");
@@ -679,8 +696,20 @@ namespace Payments.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("ProviderCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ProviderDeclineCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<decimal?>("RecurringAmount")
                         .HasColumnType("numeric");
+
+                    b.Property<string>("RenewalSubscriptionId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<string>("SessionId")
                         .HasMaxLength(75)
@@ -707,9 +736,15 @@ namespace Payments.Migrations
 
                     b.HasIndex("CreatedAt", "SessionId");
 
+                    b.HasIndex("SessionId", "Provider");
+
                     b.HasIndex("State", "UpdatedAt");
 
                     b.HasIndex("Provider", "State", "UpdatedAt");
+
+                    b.HasIndex(new[] { "SessionId", "Provider" }, "IX_PaymentRequests_SessionId_Provider_Recorded")
+                        .IsUnique()
+                        .HasFilter("\"RenewalSubscriptionId\" IS NOT NULL OR \"Provider\" = 'coingate'");
 
                     b.ToTable("PaymentRequests");
                 });

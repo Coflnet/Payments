@@ -445,6 +445,19 @@ public class StripeSubscriptionTests : DirectSubscriptionTestBase
             "the revenue export lists the sale under its checkout country");
     }
 
+    /// <summary>A rejected invoice must be exported in the currency actually paid.</summary>
+    [TestCase(null)]
+    [TestCase("USDT")]
+    public async Task ManualRefundKeepsTheInvoiceCurrency(string redeliveryCurrency)
+    {
+        var service = Service(stripe.Object);
+        Assert.That(await service.StripeInvoicePaid(Invoice(reason: "unexpected", currency: "usd")), Is.Null);
+        Assert.That(await service.StripeInvoicePaid(Invoice(reason: "unexpected", currency: redeliveryCurrency)), Is.Null);
+
+        var request = await db.PaymentRequests.AsNoTracking().SingleAsync(r => r.SessionId == "in_1");
+        Assert.That((request.State, request.Amount, request.Currency), Is.EqualTo((PaymentRequest.Status.REFUND_PENDING, 9.69m, "USD")));
+    }
+
     [Test]
     public async Task RenewalAfterAFirstPaymentCodeMustChargeTheFullPrice()
     {

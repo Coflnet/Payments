@@ -45,6 +45,7 @@ namespace Payments.Controllers
         private readonly IStripeSubscriptionGateway stripeSubscriptions;
         private readonly IPayPalSubscriptionApi paypalSubscriptions;
         private readonly PayPalPlanCatalog paypalPlans;
+        private readonly PaymentAttemptService attempts;
 
         /// <summary>
         /// Creates a new instance of the <see cref="TopUpController"/> class
@@ -64,7 +65,8 @@ namespace Payments.Controllers
             SubscriptionRouting subscriptionRouting = null,
             IStripeSubscriptionGateway stripeSubscriptions = null,
             IPayPalSubscriptionApi paypalSubscriptions = null,
-            PayPalPlanCatalog paypalPlans = null)
+            PayPalPlanCatalog paypalPlans = null,
+            PaymentAttemptService attempts = null)
         {
             _logger = logger;
             db = context;
@@ -80,6 +82,8 @@ namespace Payments.Controllers
             this.discountCodes = discountCodes ?? new DiscountCodeService(context,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<DiscountCodeService>.Instance);
             this.subscriptionRouting = subscriptionRouting ?? new SubscriptionRouting(config);
+            this.attempts = attempts ?? new PaymentAttemptService(context,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PaymentAttemptService>.Instance);
             this.stripeSubscriptions = stripeSubscriptions;
             this.paypalSubscriptions = paypalSubscriptions;
             this.paypalPlans = paypalPlans ?? (paypalSubscriptions == null ? null : new PayPalPlanCatalog(context, paypalSubscriptions, config));
@@ -231,7 +235,7 @@ namespace Payments.Controllers
                     Card = new SessionPaymentMethodOptionsCardOptions { CaptureMethod = "manual" },
                     Link = new SessionPaymentMethodOptionsLinkOptions { CaptureMethod = "manual" }
                 },
-                SuccessUrl = topupotions?.SuccessUrl ?? config["DEFAULT:SUCCESS_URL"],
+                SuccessUrl = StripeSuccessUrl.WithSessionId(topupotions?.SuccessUrl ?? config["DEFAULT:SUCCESS_URL"]),
                 CancelUrl = topupotions?.CancelUrl ?? config["DEFAULT:CANCEL_URL"],
                 ClientReferenceId = user.ExternalId,
                 CustomerEmail = topupotions?.UserEmail

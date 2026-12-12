@@ -66,7 +66,12 @@ public class CallbackControllerTests
             """);
         var signature = Convert.ToHexString(
             HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), payload));
-        var controller = CreateLemonSqueezyController(secret, payload);
+        // a failed renewal is recorded as a payment attempt, so this event needs a database
+        using var connection = new SqliteConnection("Filename=:memory:");
+        connection.Open();
+        await using var context = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection).Options);
+        await context.Database.EnsureCreatedAsync();
+        var controller = CreateLemonSqueezyController(secret, payload, context);
 
         var result = await controller.LemonSqueezy(signature);
 
@@ -325,7 +330,7 @@ public class CallbackControllerTests
             => throw new NotSupportedException();
     }
 
-    private static CallbackController CreateLemonSqueezyController(string secret, byte[] payload)
+    private static CallbackController CreateLemonSqueezyController(string secret, byte[] payload, PaymentContext context = null)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new[]
@@ -336,7 +341,7 @@ public class CallbackControllerTests
         var controller = new CallbackController(
             config,
             NullLogger<CallbackController>.Instance,
-            null,
+            context,
             null,
             null,
             null,

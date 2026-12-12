@@ -53,7 +53,10 @@ namespace Payments.Controllers
         private readonly CoinGateService _coinGateService;
         private readonly CoinGateOrderProcessor _coinGateOrderProcessor;
         private readonly ILemonSqueezyCustomerLookup _lemonSqueezyCustomerLookup;
+        private readonly PaymentAttemptService attempts;
+        private readonly IStripeFailureLookup stripeFailures;
 
+        /// <summary>Handles provider webhooks and records payment attempts alongside fulfilment and subscription updates.</summary>
         public CallbackController(
             IConfiguration config,
             ILogger<CallbackController> logger,
@@ -68,13 +71,18 @@ namespace Payments.Controllers
             CreatorCodeService creatorCodeService,
             CoinGateService coinGateService,
             ILemonSqueezyCustomerLookup lemonSqueezyCustomerLookup = null,
-            CoinGateOrderProcessor coinGateOrderProcessor = null)
+            CoinGateOrderProcessor coinGateOrderProcessor = null,
+            PaymentAttemptService paymentAttempts = null,
+            IStripeFailureLookup stripeFailures = null)
         {
             _logger = logger;
+            attempts = paymentAttempts ?? new PaymentAttemptService(context,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<PaymentAttemptService>.Instance);
+            this.stripeFailures = stripeFailures ?? new StripeFailureLookup(logger);
             googlePlayWebhookConfig = config.GetSection("GOOGLEPAY");
             _coinGateOrderProcessor = coinGateOrderProcessor ?? new CoinGateOrderProcessor(
                 context, transactionService, paymentEventProducer,
-                Microsoft.Extensions.Logging.Abstractions.NullLogger<CoinGateOrderProcessor>.Instance);
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<CoinGateOrderProcessor>.Instance, attempts);
             _lemonSqueezyCustomerLookup = lemonSqueezyCustomerLookup;
             db = context;
             signingSecret = config["STRIPE:SIGNING_SECRET"];
@@ -145,7 +153,8 @@ namespace Payments.Controllers
                 );
                 // The body carries the buyer's name, address and email: log identifiers only
                 _logger.LogInformation("Verified {StripeEvent}", WebhookLogSummary.OfStripe(stripeEvent));
-                if (await HandleStripeSubscriptionEvent(stripeEvent) || await HandleStripeDisputeEvent(stripeEvent))
+                if (await HandleStripeSubscriptionEvent(stripeEvent) || await HandleStripeDisputeEvent(stripeEvent)
+                    || await HandleStripeFailureEvent(stripeEvent))
                     return Ok();
 
                 if (stripeEvent.Type == EventTypes.CheckoutSessionCompleted
@@ -162,7 +171,10 @@ namespace Payments.Controllers
                         session.PaymentIntentId,
                         new PaymentIntentGetOptions { Expand = new List<string> { "payment_method" } });
                     if (paymentIntent.Status == "processing")
+                    {
+                        await RecordStripeProcessing(session);
                         return Ok(); // asynchronous payment methods emit a succeeded event later
+                    }
 
                     var providerCountry = GetStripePaymentCountry(paymentIntent.PaymentMethod);
                     var paymentCountry = providerCountry
@@ -181,6 +193,7 @@ namespace Payments.Controllers
                                 request.State = PaymentRequest.Status.FAILED;
                                 await db.SaveChangesAsync();
                             }
+                            await RecordStripeCountryRefusal(session, paymentCountry);
                             return Ok();
                         }
                         if (paymentIntent.Status == "canceled")
@@ -200,6 +213,8 @@ namespace Payments.Controllers
                                 request.State = PaymentRequest.Status.REFUND_PENDING;
                                 request.UpdatedAt = DateTime.UtcNow; // when marked; the revenue export filters by it
                                 request.Country ??= paymentCountry;
+                                request.FailureReason = PaymentFailureReason.CountryNotSupported;
+                                KeepCheckoutSession(request, session.Id);
                                 request.SessionId = paymentIntent.Id;
                                 await db.SaveChangesAsync();
                             }
@@ -224,6 +239,7 @@ namespace Payments.Controllers
                         if (transaction != null)
                         {
                             transaction.State = PaymentRequest.Status.PAID;
+                            KeepCheckoutSession(transaction, session.Id);
                             transaction.SessionId = session.PaymentIntentId;
                             await db.SaveChangesAsync();
                         }
@@ -231,6 +247,7 @@ namespace Payments.Controllers
                     catch (TransactionService.DupplicateTransactionException)
                     {
                         // this already happened so was successful
+                        await RecordStripeCredited(session);
                     }
                     await paymentEventProducer.ProduceEvent(new PaymentEvent
                     {
@@ -294,29 +311,7 @@ namespace Payments.Controllers
                 }
                 else if (stripeEvent.Type == EventTypes.ChargeFailed)
                 {
-                    var charge = stripeEvent.Data.Object as Stripe.Charge;
-                    var intentId = charge.PaymentIntentId;
-                    _logger.LogInformation("stripe charge failed {IntentId} {Failure}", intentId, StripeChargeFailure.Describe(charge));
-                    var transaction = await db.PaymentRequests.Where(t => t.SessionId == intentId).FirstOrDefaultAsync();
-                    if (transaction != null)
-                    {
-                        if (transaction.State == PaymentRequest.Status.FAILED)
-                        {
-                            // already failed once before tell stripe to expire the checkout session
-                            var service = new SessionService();
-                            var session = await service.ListAsync(new SessionListOptions { PaymentIntent = intentId });
-                            if (session.Count() > 0)
-                            {
-                                _logger.LogInformation($"stripe charge failed again, canceling session {intentId} {session.FirstOrDefault().Id}");
-                                await service.ExpireAsync(session.FirstOrDefault().Id);
-                            }
-                            else
-                                _logger.LogInformation($"no session found for {intentId}");
-                            return Ok();
-                        }
-                        transaction.State = PaymentRequest.Status.FAILED;
-                        await db.SaveChangesAsync();
-                    }
+                    return await HandleStripeChargeFailed(stripeEvent.Data.Object as Stripe.Charge);
                 }
                 else if (stripeEvent.Type == EventTypes.ChargeRefunded)
                 {
@@ -619,6 +614,7 @@ namespace Payments.Controllers
                     && p.IsSubscriptionPayment && p.ExternalTransactionId == data.Id))
                     return Ok();
                 var effectiveCustomData = await subscriptionService.PaymentReceived(webhook);
+                await RecordLemonSqueezyRenewalRecovered(data.Id);
                 var fullyRefunded = await db.RefundedSubscriptionInvoices.AnyAsync(i => i.InvoiceId == data.Id);
                 if (data.Attributes.Total > 0)
                 {
@@ -683,6 +679,12 @@ namespace Payments.Controllers
             else if (meta.EventName == "subscription_payment_failed")
             {
                 _logger.LogInformation("Subscription payment failed for {userId} {productId}", meta.CustomData?.UserId, meta.CustomData?.ProductId);
+                await RecordLemonSqueezyRenewalFailure(data, meta.CustomData);
+            }
+            else if (meta.EventName == "order_created")
+            {
+                // not paid (yet): the paid event decides, nothing to do and no reason for Lemon Squeezy to retry
+                _logger.LogInformation("Ignoring Lemon Squeezy order {OrderId} with status {Status}", data.Attributes?.Identifier, data.Attributes?.Status);
             }
             else
             {
@@ -792,11 +794,13 @@ namespace Payments.Controllers
                     case CoinGateOrderStatus.Canceled:
                         _logger.LogInformation("CoinGate payment {Status} for order {OrderId}", callback.Status, callback.OrderId);
                         // Payment was not completed
+                        await RecordCoinGateEnd(callback, userId, productId);
                         break;
 
                     case CoinGateOrderStatus.Invalid:
                         _logger.LogWarning("CoinGate payment invalid for order {OrderId}", callback.OrderId);
                         // Payment failed or was underpaid
+                        await RecordCoinGateEnd(callback, userId, productId);
                         break;
 
                     case CoinGateOrderStatus.Refunded:
@@ -908,7 +912,10 @@ namespace Payments.Controllers
                     var approvedRequest = await FindPayPalRequest(approved.Id);
                     if (!PayPalOrderMatchesRequest(approvedRequest, approved.Id, approvedUnit,
                             approvedUnit?.AmountWithBreakdown?.Value, approvedUnit?.AmountWithBreakdown?.CurrencyCode, "approval"))
+                    {
+                        await FailPayPalOrder(approvedRequest, approved.Id, PaymentFailureReason.ProviderError);
                         return Ok(); // never capture money for an order we did not price ourselves
+                    }
                     webhookResult.Resource = approved;
                     var payerAddress = approved.Payer?.AddressPortable;
                     var country = payerAddress?.CountryCode?.ToUpperInvariant();
@@ -926,6 +933,7 @@ namespace Payments.Controllers
                         _logger.LogWarning(
                             "PayPal payment rejected before capture: payer country {Country} is unavailable or not accepted",
                             country ?? "UNKNOWN");
+                        await FailPayPalOrder(approvedRequest, approved.Id, PaymentFailureReason.CountryNotSupported, country);
                         return Ok();
                     }
                     _logger.LogInformation("Received PayPal order {OrderId} of user {UserId} from {Country} {State}",
@@ -933,16 +941,20 @@ namespace Payments.Controllers
                     var coinAmount = double.Parse(webhookResult.Resource.PurchaseUnits[0].CustomId.Split(';')[1]);
                     if ((state == "MD" || state == "KY") && country == "US" && coinAmount < 5000)
                     {
+                        // a region-level refusal: telling the buyer "not available in US" would be wrong
+                        await FailPayPalOrder(approvedRequest, approved.Id, PaymentFailureReason.CountryNotSupported);
                         return Ok(); // ignore order
                     }
                     // check that there are not too many orders
                     if (await HasToManyTopups(userId, (decimal)coinAmount))
                     {
                         _logger.LogInformation($"too many orders for user {userId} aborting");
+                        await FailPayPalOrder(approvedRequest, approved.Id, PaymentFailureReason.PurchaseLimitReached);
                         return Ok();
                     }
                     // completing order
-                    await CompleteOrder(paypalClient, webhookResult.Resource.Id);
+                    var capture = await CompleteOrder(paypalClient, webhookResult.Resource.Id);
+                    await TryRecord(() => RecordPayPalCapture(approvedRequest, approved.Id, capture), "paypal capture");
                     _logger.LogInformation("completed order " + webhookResult.Resource.Id);
                     return Ok();
                 }
@@ -975,6 +987,12 @@ namespace Payments.Controllers
                     if (!deduction.HasValue)
                         return BadRequest(); // Retry if the original credit has not arrived yet.
                     await MarkPaymentRefunded(captureId, "paypal", refundedAmount, refundedAmount == total);
+                    return Ok();
+                }
+                else if (webhookResult.EventType is "PAYMENT.CAPTURE.DENIED" or "PAYMENT.CAPTURE.DECLINED" or "PAYMENT.CAPTURE.PENDING")
+                {
+                    await TryRecord(() => HandlePayPalCaptureProblem(webhook, webhookResult.EventType, webhookResult.Resource.Id),
+                        "paypal capture status");
                     return Ok();
                 }
                 else
@@ -1038,6 +1056,7 @@ namespace Payments.Controllers
                     paymentRequest.State = PaymentRequest.Status.REFUND_PENDING;
                     paymentRequest.UpdatedAt = DateTime.UtcNow; // when marked; the revenue export filters by it
                     paymentRequest.Country ??= completedPayer?.CountryCode?.ToUpperInvariant();
+                    paymentRequest.FailureReason = PaymentFailureReason.CountryNotSupported;
                     await db.SaveChangesAsync();
                     return Ok();
                 }
@@ -1321,7 +1340,7 @@ namespace Payments.Controllers
             return SalesRestrictions.DoWeSellTo(country, postalCode);
         }
 
-        private async Task CompleteOrder(PayPalCheckoutSdk.Core.PayPalHttpClient client, string id)
+        private async Task<PayPalCaptureResult> CompleteOrder(PayPalCheckoutSdk.Core.PayPalHttpClient client, string id)
         {
             var request = new OrdersCaptureRequest(id);
             request.RequestBody(new OrderActionRequest());
@@ -1333,12 +1352,14 @@ namespace Payments.Controllers
                 var result = responsea.Result<PayPalCheckoutSdk.Orders.Order>();
                 _logger.LogInformation("Status: {0}", result.Status);
                 _logger.LogInformation("Capture Id: {0}", result.Id);
+                return PayPalCaptureResult.Of(result);
             }
             catch (PayPalHttp.HttpException e)
             {
                 if (e.Message.Contains("ORDER_ALREADY_CAPTURED"))
-                    return;
+                    return PayPalCaptureResult.Completed;
                 _logger.LogError(e, "paypal order capture");
+                return PayPalCaptureResult.Of(e);
             }
         }
 
