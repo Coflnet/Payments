@@ -49,6 +49,23 @@ public static class WebhookLogSummary
             GooglePlayKind(notification));
     }
 
+    /// <summary>
+    /// e.g. "Lemon Squeezy event subscription_payment_success subscription-invoices 4711 subscription=1390958 variant=502893
+    /// status=paid billing=renewal test=False amount=3570 EUR"; amounts in minor units
+    /// </summary>
+    public static string OfLemonSqueezy(Models.LemonSqueezy.Webhook webhook)
+    {
+        if (webhook == null)
+            return "Lemon Squeezy event (not parsed)";
+        var attributes = webhook.Data?.Attributes;
+        return Join("Lemon Squeezy event", webhook.Meta?.EventName, webhook.Data?.Type, webhook.Data?.Id,
+            attributes?.SubscriptionId > 0 ? Labeled("subscription", attributes.SubscriptionId.ToString(CultureInfo.InvariantCulture)) : null,
+            attributes?.VariantId > 0 ? Labeled("variant", attributes.VariantId.ToString(CultureInfo.InvariantCulture)) : null,
+            Labeled("status", attributes?.Status), Labeled("billing", attributes?.BillingReason),
+            webhook.Meta == null ? null : "test=" + webhook.Meta.TestMode,
+            attributes == null ? null : Amount(attributes.Total, attributes.Currency));
+    }
+
     private static string StripeAmount(IHasObject data) => data switch
     {
         Invoice invoice => Amount(invoice.AmountPaid, invoice.Currency),

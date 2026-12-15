@@ -397,11 +397,62 @@ namespace Payments.Controllers
             }
 
             _logger.LogInformation("Received verified callback from Lemon Squeezy");
-            var webhook = System.Text.Json.JsonSerializer.Deserialize<Coflnet.Payments.Models.LemonSqueezy.Webhook>(payload, new System.Text.Json.JsonSerializerOptions
+            Coflnet.Payments.Models.LemonSqueezy.Webhook webhook = null;
+            try
             {
-                PropertyNameCaseInsensitive = true,
-                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
-            });
+                webhook = System.Text.Json.JsonSerializer.Deserialize<Coflnet.Payments.Models.LemonSqueezy.Webhook>(payload, new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true,
+                    NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
+                });
+                return await ProcessLemonSqueezy(webhook);
+            }
+            catch (Exception e)
+            {
+                await LogLemonSqueezyFailure(e, webhook);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// A failed Lemon Squeezy webhook is retried by the provider a few times and then dropped, so a failure that
+        /// would keep a payment from being credited must show up in the logs: one error naming the webhook, the subscription
+        /// and its owner as stored here (custom data is buyer-controlled). Retryable conflicts are only warnings.
+        /// </summary>
+        private async Task LogLemonSqueezyFailure(Exception e, Coflnet.Payments.Models.LemonSqueezy.Webhook webhook)
+        {
+            var level = e is SubscriptionBusyException or TransactionService.DupplicateTransactionException ? LogLevel.Warning : LogLevel.Error;
+            var subscriptionId = LemonSqueezySubscriptionId(webhook);
+            _logger.Log(level, e, "Lemon Squeezy callback failed for {LemonSqueezyEvent}: subscription {SubscriptionId} of user {UserId}",
+                WebhookLogSummary.OfLemonSqueezy(webhook), subscriptionId, await StoredSubscriptionOwner(subscriptionId));
+        }
+
+        private static string LemonSqueezySubscriptionId(Coflnet.Payments.Models.LemonSqueezy.Webhook webhook) => webhook?.Data switch
+        {
+            { Type: "subscriptions" } data => data.Id,
+            { Attributes.SubscriptionId: > 0 } data => data.Attributes.SubscriptionId.ToString(CultureInfo.InvariantCulture),
+            _ => null
+        };
+
+        /// <summary>The owner of the stored subscription; a failing lookup must not hide the failure being logged</summary>
+        private async Task<string> StoredSubscriptionOwner(string subscriptionId)
+        {
+            if (subscriptionId == null)
+                return null;
+            try
+            {
+                return await db.Subscriptions.AsNoTracking().Where(s => s.ExternalId == subscriptionId)
+                    .OrderByDescending(s => s.UpdatedAt).Select(s => s.User.ExternalId).FirstOrDefaultAsync();
+            }
+            catch (Exception lookupError)
+            {
+                _logger.LogWarning(lookupError, "Could not look up the owner of Lemon Squeezy subscription {SubscriptionId}", subscriptionId);
+                return null;
+            }
+        }
+
+        private async Task<IActionResult> ProcessLemonSqueezy(Coflnet.Payments.Models.LemonSqueezy.Webhook webhook)
+        {
             var data = webhook.Data;
             var meta = webhook.Meta;
             // Buyers can attach their own custom data to any checkout via URL parameters, so only
