@@ -188,7 +188,9 @@ public partial class SubscriptionService
         {
             User = await userService.GetOrCreate(userId),
             Product = product,
-            ProviderSlug = SubscriptionProviders.LemonSqueezy
+            ProviderSlug = SubscriptionProviders.LemonSqueezy,
+            // Existing rows without a variant are baselined by SynchronizePlan, which first checks it is not another plan's.
+            ProviderVariantId = webhook.Data.Attributes.VariantId > 0 ? webhook.Data.Attributes.VariantId : null
         };
         ApplyLemonSqueezyState(subscription, webhook.Data);
         return await GetOrCreateSubscriptionAsync(subscription);
@@ -197,8 +199,6 @@ public partial class SubscriptionService
     private static void ApplyLemonSqueezyState(UserSubscription subscription, Data data)
     {
         var attributes = data.Attributes;
-        if (subscription.ProviderVariantId == null && attributes.VariantId > 0)
-            subscription.ProviderVariantId = attributes.VariantId;
         if (attributes.RenewsAt.HasValue)
             subscription.RenewsAt = attributes.RenewsAt.Value;
         subscription.UpdatedAt = attributes.UpdatedAt;
@@ -383,22 +383,7 @@ public partial class SubscriptionService
             && customData.UserId != subscription.User.ExternalId)
             throw new ApiException("Subscription owner does not match the invoice.");
         if (subscription != null && lemonSqueezyService.SubscriptionVariants.Count > 0)
-        {
-            var remote = await lemonSqueezyService.GetSubscription(subscriptionId);
-            if (data.Data.Attributes.BillingReason == "renewal" && remote.Attributes.Status == "active")
-            {
-                var slug = lemonSqueezyService.SubscriptionVariants.FirstOrDefault(p => p.Value == remote.Attributes.VariantId).Key;
-                var target = slug == null ? null : await context.TopUpProducts.Include(p => p.Groups).SingleOrDefaultAsync(p => p.Slug == slug);
-                if (target != null && CanChangePlan(subscription.Product, target))
-                {
-                    await PrepareOwnership(subscription);
-                    if (!await ApplyPlan(subscription, target, remote, null))
-                        throw new ApiException("The provider subscription price is still updating. Please retry.");
-                }
-            }
-            await SynchronizePlan(subscription, remote);
-            await context.SaveChangesAsync();
-        }
+            await ReconcileInvoicePlan(subscription, data);
         var product = subscription?.Product == null
             ? null
             : await context.TopUpProducts.FindAsync(subscription.Product.Id);
@@ -412,6 +397,48 @@ public partial class SubscriptionService
             "Resolved missing Lemon Squeezy custom_data for subscription {SubscriptionId} to user {UserId} and product {ProductId}",
             subscriptionId, subscription.User.ExternalId, product.Id);
         return new CustomData(subscription.User.ExternalId, product.Id, decimal.ToInt64(product.Cost), "True");
+    }
+
+    /// <summary>
+    /// Brings the stored plan in line with the provider before an invoice is credited. A failure blocks crediting the
+    /// invoice (the webhook fails and is retried).
+    /// </summary>
+    private async Task ReconcileInvoicePlan(UserSubscription subscription, Webhook invoice)
+    {
+        try
+        {
+            var remote = await lemonSqueezyService.GetSubscription(subscription.ExternalId);
+            if (invoice.Data.Attributes.BillingReason == "renewal" && remote.Attributes.Status == "active")
+                await ApplyRenewalPlanChange(subscription, remote);
+            await SynchronizePlan(subscription, remote);
+            await context.SaveChangesAsync();
+        }
+        catch (Exception e) when (e is not SubscriptionBusyException)
+        {
+            // The callback logs the failure as an error with the webhook; this adds the plan state.
+            logger.LogWarning("Lemon Squeezy plan reconciliation failed for subscription {SubscriptionId} of user {UserId} (product {ProductSlug}, "
+                + "stored variant {VariantId}); invoice {InvoiceId} ({BillingReason}) is not credited until it succeeds: {Reason}",
+                subscription.ExternalId, subscription.User?.ExternalId, subscription.Product?.Slug, subscription.ProviderVariantId,
+                invoice.Data.Id, invoice.Data.Attributes.BillingReason, e.Message);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// A renewal invoice pays for the plan the provider switched the subscription to (e.g. a downgrade scheduled for the
+    /// period end), so no separate proration invoice is required. Only a variant change (<see cref="ProviderVariantChanged"/>) is
+    /// such a switch: legacy and custom-price checkouts share a variant with a dedicated plan, and their stored product stays authoritative.
+    /// </summary>
+    private async Task ApplyRenewalPlanChange(UserSubscription subscription, Data remote)
+    {
+        if (!ProviderVariantChanged(subscription, remote))
+            return;
+        var target = await PlanForVariant(remote.Attributes.VariantId);
+        if (target == null || !CanChangePlan(subscription.Product, target))
+            return;
+        await PrepareOwnership(subscription);
+        if (!await ApplyPlan(subscription, target, remote, null))
+            throw new ApiException("The provider subscription price is still updating. Please retry.");
     }
 
     /// <summary>

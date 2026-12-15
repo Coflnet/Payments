@@ -259,6 +259,17 @@ public class LemonSqueezyService : ILemonSqueezyCustomerLookup
     }
 
     /// <summary>
+    /// Whether <paramref name="variantId"/> is a configured fallback variant, shared by legacy and custom-price checkouts of
+    /// several plans (it can coincide with a plan's dedicated variant), so it does not name the subscription's plan
+    /// </summary>
+    public bool IsSharedFallbackVariant(long variantId)
+    {
+        var id = variantId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return new[] { "SUBSCRIPTION_VARIANT_ID", "QUARTER_SUBSCRIPTION_VARIANT_ID", "YEAR_SUBSCRIPTION_VARIANT_ID" }
+            .Any(key => config["LEMONSQUEEZY:" + key] == id);
+    }
+
+    /// <summary>
     /// Get variant ID from cache or configuration based on subscription duration
     /// </summary>
     /// <param name="ownershipSeconds">Subscription duration in seconds</param>
