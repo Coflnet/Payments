@@ -65,13 +65,16 @@ namespace Coflnet.Payments.Services
         public static bool IsCountryBlocked(string country)
             => country != null && BlockedCountries.Contains(country);
 
+        internal static bool IsNorthernIreland(string country, string postalCode) =>
+            country == "GB" && postalCode?.TrimStart().StartsWith("BT", StringComparison.OrdinalIgnoreCase) == true;
+
         /// <summary>
         /// Validates if we sell to the given country / postal code combination via a direct provider
         /// (Stripe/PayPal callbacks). Not used for LemonSqueezy.
         /// </summary>
         public static bool DoWeSellTo(string country, string postalCode)
         {
-            if (country == "GB" && (postalCode?.StartsWith("BT") ?? false))
+            if (IsNorthernIreland(country, postalCode))
                 return false; // registration too complicated for northern ireland
             return !IsCountryBlocked(country) && !IsBlockedForDirectProviders(country);
         }
