@@ -114,6 +114,27 @@ public class TransactionServiceTests
         Assert.That(user.Balance, Is.Zero);
     }
 
+    [TestCase("vps")]
+    [TestCase("vps+")]
+    public async Task RetiredHostingCannotBePurchased(string slug)
+    {
+        var product = new PurchaseableProduct { Slug = slug, Type = Product.ProductType.SERVICE, Cost = 5, OwnershipSeconds = 60 };
+        var user = new User { ExternalId = "buyer", Balance = 20 };
+        context.AddRange(product, user);
+        await context.SaveChangesAsync();
+        var licenses = new LicenseService(context, NullLogger<LicenseService>.Instance, userService, transactionService, new NullTransationProducer());
+
+        Assert.ThrowsAsync<ApiException>(() => transactionService.PurchaseProduct(slug, user.ExternalId));
+        Assert.ThrowsAsync<ApiException>(() => transactionService.PurchaseServie(slug, user.ExternalId, 1, "service"));
+        Assert.ThrowsAsync<ApiException>(() => transactionService.PurchaseServiceDeclared(slug, user.ExternalId, new ServicePurchaseRequest()));
+        Assert.ThrowsAsync<ApiException>(() => transactionService.PurchaseService(slug, user.ExternalId, 1, "renewal", product, "sub"));
+        Assert.ThrowsAsync<ApiException>(() => licenses.PurchaseLicense(user.ExternalId, slug, "target", "license"));
+        Assert.That(user.Balance, Is.EqualTo(20));
+        Assert.That(await context.FiniteTransactions.AnyAsync(), Is.False);
+        Assert.That(await context.OwnerShips.AnyAsync(), Is.False);
+        Assert.That(await context.Licenses.AnyAsync(), Is.False);
+    }
+
     [Test]
     public async Task ServicePurchase_NegativeCountCannotCreditBalance()
     {

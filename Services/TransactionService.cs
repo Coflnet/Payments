@@ -536,7 +536,7 @@ namespace Coflnet.Payments.Services
             var product = await db.Products.Where(p => p.Slug == productSlug).FirstOrDefaultAsync();
             if (product == null)
                 throw new ApiException($"product {productSlug} could not be found ");
-            if (product.Type.HasFlag(PurchaseableProduct.ProductType.DISABLED))
+            if (product.Type.HasFlag(PurchaseableProduct.ProductType.DISABLED) || ProductService.RetiredSlugs.Contains(product.Slug))
                 throw new ApiException("product can't be purchased");
             return product;
         }
@@ -606,6 +606,8 @@ namespace Coflnet.Payments.Services
             ServicePurchaseRequest request,
             string subscriptionId = null)
         {
+            if (ProductService.RetiredSlugs.Contains(dbProduct.Slug))
+                throw new ApiException("product can't be purchased");
             if (!dbProduct.Type.HasFlag(Product.ProductType.SERVICE))
                 throw new ApiException("product is not a service");
             if (count < 1 || count > 100)

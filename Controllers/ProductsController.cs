@@ -48,7 +48,8 @@ namespace Payments.Controllers
         [Route("")]
         public async Task<IEnumerable<PurchaseableProduct>> GetAll(int offset = 0, int amount = 20)
         {
-            return await db.Products.Where(p => !p.Type.HasFlag(Product.ProductType.DISABLED)).OrderBy(p => p.Id).Skip(offset).Take(amount).ToListAsync();
+            return await db.Products.Where(p => !p.Type.HasFlag(Product.ProductType.DISABLED) && !ProductService.RetiredSlugs.Contains(p.Slug))
+                .OrderBy(p => p.Id).Skip(offset).Take(amount).ToListAsync();
         }
 
         /// <summary>
@@ -75,8 +76,9 @@ namespace Payments.Controllers
         [Route("services")]
         public async Task<IEnumerable<PurchaseableProduct>> GetServices(int offset = 0, int amount = 20)
         {
-            return await db.Products.Where(p => p.Type.HasFlag(PurchaseableProduct.ProductType.SERVICE) && !p.Type.HasFlag(Product.ProductType.DISABLED))
-                        .OrderBy(p => p.Id).Skip(offset).Take(amount).ToListAsync();
+            return await db.Products.Where(p => p.Type.HasFlag(PurchaseableProduct.ProductType.SERVICE)
+                    && !p.Type.HasFlag(Product.ProductType.DISABLED) && !ProductService.RetiredSlugs.Contains(p.Slug))
+                .OrderBy(p => p.Id).Skip(offset).Take(amount).ToListAsync();
         }
 
         /// <summary>
@@ -89,7 +91,8 @@ namespace Payments.Controllers
         [Route("user/{userId}")]
         public async Task<IEnumerable<RuleResult>> GetAdjusted(string userId, [FromQuery] IEnumerable<string> productSlugs)
         {
-            var products = await db.Products.Where(p => productSlugs.Contains(p.Slug)).ToListAsync();
+            var products = await db.Products.Where(p => productSlugs.Contains(p.Slug) && !ProductService.RetiredSlugs.Contains(p.Slug))
+                .ToListAsync();
             var result = new List<RuleResult>();
             var user = await db.Users.Where(u => u.ExternalId == userId).FirstOrDefaultAsync();
             foreach (var product in products)

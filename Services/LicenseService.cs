@@ -27,7 +27,8 @@ namespace Coflnet.Payments.Services
         public async Task PurchaseLicense(string userId, string productSlug, string targetId, string reference)
         {
             var product = await db.Products.Where(p => p.Slug == productSlug).FirstOrDefaultAsync();
-            if (product == null || product.Type.HasFlag(Product.ProductType.DISABLED) || product.SlotCount > 0)
+            if (product == null || product.Type.HasFlag(Product.ProductType.DISABLED) || product.SlotCount > 0
+                || ProductService.RetiredSlugs.Contains(product.Slug))
                 throw new ApiException("invalid legacy license product");
             var group = await db.Groups.Where(g => g.Slug == productSlug).FirstOrDefaultAsync();
 

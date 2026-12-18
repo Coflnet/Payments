@@ -14,6 +14,8 @@ namespace Coflnet.Payments.Services;
 /// </summary>
 public class ProductService
 {
+    internal static readonly string[] RetiredSlugs = ["vps", "vps+"];
+
     private ILogger<ProductService> logger;
     private PaymentContext db;
     private readonly GroupService groupService;

@@ -58,6 +58,20 @@ public class ProductsServiceTests
     }
 
     [Test]
+    public async Task RetiredHostingIsHiddenFromCatalogLists()
+    {
+        context.Products.AddRange(CreateProduct("vps", Product.ProductType.SERVICE), CreateProduct("vps+", Product.ProductType.SERVICE), extendsLowTier);
+        await context.SaveChangesAsync();
+        var controller = new ProductsController(NullLogger<ProductsController>.Instance, context, service,
+            new RuleEngine(NullLogger<RuleEngine>.Instance, context));
+
+        Assert.That((await controller.GetAll(amount: 1)).Select(product => product.Slug), Is.EqualTo(new[] { "test" }));
+        Assert.That((await controller.GetServices(amount: 1)).Select(product => product.Slug), Is.EqualTo(new[] { "test" }));
+        Assert.That(await controller.GetAdjusted("buyer", new[] { "vps", "vps+" }), Is.Empty);
+        Assert.That(await controller.Get("vps"), Is.Not.Null);
+    }
+
+    [Test]
     public async Task AddProduct()
     {
         var product = extendsLowTier;
