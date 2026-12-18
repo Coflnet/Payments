@@ -330,6 +330,25 @@ public partial class SubscriptionCheckoutControllerTests : DirectSubscriptionTes
     }
 
     [Test]
+    public async Task NorthernIrelandGetsManagedStripeAndNoDirectPayPal()
+    {
+        var controller = Controller("GB");
+        var providers = await controller.GetSubscriptionProviders("GB", region: "NIR");
+        Assert.That(providers.Select(p => (p.Provider, p.Mode)), Is.EqualTo(new[] { ("stripe", "managed") }));
+        await controller.StripeSubscribe("buyer", "l_premium", Options("GB", region: "NIR"));
+        Assert.That(created.ManagedPayments?.Enabled, Is.True);
+        Assert.ThrowsAsync<ApiException>(() => controller.PayPalSubscribe("buyer", "l_premium", Options("GB", region: "NIR")));
+    }
+
+    [Test]
+    public async Task NorthernIrelandFallsBackWhenManagedPaymentsAreDisabled()
+    {
+        var controller = Controller("GB", new() { ["SUBSCRIPTIONS:STRIPE_MANAGED_ENABLED"] = "false" });
+        var providers = await controller.GetSubscriptionProviders("GB", region: "NIR");
+        Assert.That(providers.Single().Provider, Is.EqualTo(SubscriptionProviders.LemonSqueezy));
+    }
+
+    [Test]
     public async Task BritishBuyerPaysTwentyPercentVat()
     {
         await Controller("GB").StripeSubscribe("buyer", "l_premium", Options("GB"));

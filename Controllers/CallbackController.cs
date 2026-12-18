@@ -167,7 +167,7 @@ namespace Payments.Controllers
                     var providerCountry = GetStripePaymentCountry(paymentIntent.PaymentMethod);
                     var paymentCountry = providerCountry
                         ?? session.Metadata.GetValueOrDefault("fallbackCountry")?.ToUpperInvariant();
-                    if (paymentCountry == null || !DoWeSellto(paymentCountry, null))
+                    if (!AcceptsStripeCheckout(paymentCountry, session))
                     {
                         if (paymentIntent.Status == "requires_capture")
                         {
@@ -1339,6 +1339,15 @@ namespace Payments.Controllers
                 return true;
 
             return false;
+        }
+
+        internal static bool AcceptsStripeCheckout(string paymentCountry, Stripe.Checkout.Session session)
+        {
+            // The card issuer and the billing address can be in different countries.
+            var address = session.CustomerDetails?.Address;
+            return paymentCountry != null && DoWeSellto(paymentCountry, null)
+                && (session.ManagedPayments?.Enabled == true
+                    || !SalesRestrictions.IsNorthernIreland(address?.Country ?? paymentCountry, address?.PostalCode));
         }
 
         private static string GetStripePaymentCountry(Stripe.PaymentMethod paymentMethod)
