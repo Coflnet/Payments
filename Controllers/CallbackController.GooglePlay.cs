@@ -158,9 +158,7 @@ public partial class CallbackController
             return;
 
         var payload = GooglePlayProductPayload(purchase);
-        var userId = (string)(payload["user_id"] ?? payload["userId"]) ?? purchase.ObfuscatedExternalAccountId;
-        if (userId == null && !string.IsNullOrWhiteSpace(purchase.DeveloperPayload) && !purchase.DeveloperPayload.Contains('{'))
-            userId = purchase.DeveloperPayload;
+        var userId = purchase.ObfuscatedExternalAccountId;
         var user = string.IsNullOrWhiteSpace(userId) ? null : await db.Users.FirstOrDefaultAsync(u => u.ExternalId == userId);
         var product = await productService.GetTopupProductByProvider(notification.Sku, "googlepay", require: false);
         if (user == null || product == null)

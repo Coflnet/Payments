@@ -471,11 +471,13 @@ namespace Coflnet.Payments.Services
                 Reference = reference,
                 User = user
             };
-            var exists = await db.FiniteTransactions.Where(f =>
-                f.Product == product
-                && f.User == user
-                && f.Reference == reference).AnyAsync();
-            if (exists)
+            var existing = db.FiniteTransactions.Where(f => f.Reference == reference);
+            if (product is TopUpProduct { ProviderSlug: "googlepay" } && changeamount > 0)
+                existing = existing.Where(f => f.Amount > 0 && f.Product is TopUpProduct
+                    && ((TopUpProduct)f.Product).ProviderSlug == "googlepay");
+            else
+                existing = existing.Where(f => f.Product == product && f.User == user);
+            if (await existing.AnyAsync())
                 throw new DupplicateTransactionException();
             db.FiniteTransactions.Add(transaction);
             user.Balance += changeamount;
