@@ -1,5 +1,7 @@
 # Google Pay User ID Implementation Guide
 
+> Archived examples. Use the [current Google Play Billing integration](../GOOGLEPAY_INTEGRATION.md) for CoflCoins and subscriptions.
+
 ## Quick Start: Passing User ID for Purchase Credits
 
 ### Essential Code for PWA

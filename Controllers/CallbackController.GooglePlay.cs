@@ -157,7 +157,11 @@ public partial class CallbackController
         if (purchase == null || purchase.PurchaseState != 0 || purchase.AcknowledgementState == 1 || string.IsNullOrWhiteSpace(purchase.OrderId))
             return;
 
-        var payload = GooglePlayProductPayload(purchase);
+        if (!GooglePlayService.IsSingleBundlePurchase(purchase, notification.Sku))
+        {
+            _logger.LogWarning("Ignoring Google Play one-time purchase with an unexpected SKU or quantity");
+            return;
+        }
         var userId = purchase.ObfuscatedExternalAccountId;
         var user = string.IsNullOrWhiteSpace(userId) ? null : await db.Users.FirstOrDefaultAsync(u => u.ExternalId == userId);
         var product = await productService.GetTopupProductByProvider(notification.Sku, "googlepay", require: false);
@@ -167,25 +171,10 @@ public partial class CallbackController
             return;
         }
 
-        long.TryParse(payload["custom_amount"]?.ToString(), out var customAmount);
-        await CreditGooglePlayProduct(purchase, product, user, customAmount);
+        await CreditGooglePlayProduct(purchase, product, user);
     }
 
-    private static JObject GooglePlayProductPayload(ProductPurchase purchase)
-    {
-        if (string.IsNullOrWhiteSpace(purchase.DeveloperPayload))
-            return new JObject();
-        try
-        {
-            return JObject.Parse(purchase.DeveloperPayload);
-        }
-        catch (JsonException)
-        {
-            return new JObject();
-        }
-    }
-
-    private async Task CreditGooglePlayProduct(ProductPurchase purchase, TopUpProduct product, User user, long customAmount)
+    private async Task CreditGooglePlayProduct(ProductPurchase purchase, TopUpProduct product, User user)
     {
         const string provider = "googlepay";
         var userId = user.ExternalId;
@@ -195,7 +184,7 @@ public partial class CallbackController
         {
             await transactionService.WithTransactionAsync(async (_, _) =>
             {
-                await transactionService.AddTopUp(product.Id, userId, purchase.OrderId, customAmount);
+                await transactionService.AddTopUp(product.Id, userId, purchase.OrderId);
                 await paymentEventProducer.ProduceEvent(new PaymentEvent
                 {
                     PayedAmount = (double)product.Price, ProductId = product.Id.ToString(), ProductTitle = product.Title,
@@ -208,7 +197,7 @@ public partial class CallbackController
                     GrossAmount = product.Price, Subtotal = product.Price, NetAmount = product.Price,
                     TaxRemittedByProcessor = true, Currency = product.CurrencyCode?.ToUpperInvariant() ?? "USD",
                     Provider = provider, PaymentMethod = provider, ExternalOrderId = purchase.OrderId, ProductSlug = product.Slug,
-                    ProductId = product.Id, CoinAmount = customAmount, PaidAt = DateTime.UtcNow, RecordedAt = DateTime.UtcNow,
+                    ProductId = product.Id, CoinAmount = (long)product.Cost, PaidAt = DateTime.UtcNow, RecordedAt = DateTime.UtcNow,
                     Status = PaymentRecordStatus.Confirmed
                 });
                 await db.SaveChangesAsync();

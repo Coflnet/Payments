@@ -234,6 +234,8 @@ namespace Payments.Controllers
                 if (string.IsNullOrWhiteSpace(purchase.ObfuscatedExternalAccountId)
                     || purchase.ObfuscatedExternalAccountId != userId)
                     return CreateBadRequestResponse("Purchase is not linked to this account", purchaseState);
+                if (!GooglePlayService.IsSingleBundlePurchase(purchase, productId))
+                    return CreateBadRequestResponse("Purchase does not match the requested bundle", purchaseState);
 
                 try
                 {
