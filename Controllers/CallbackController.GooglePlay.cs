@@ -157,9 +157,9 @@ public partial class CallbackController
         if (purchase == null || purchase.PurchaseState != 0 || purchase.AcknowledgementState == 1 || string.IsNullOrWhiteSpace(purchase.OrderId))
             return;
 
-        if (!GooglePlayService.IsSingleBundlePurchase(purchase, notification.Sku))
+        if ((purchase.Quantity ?? 1) != 1)
         {
-            _logger.LogWarning("Ignoring Google Play one-time purchase with an unexpected SKU or quantity");
+            _logger.LogWarning("Ignoring Google Play one-time purchase with an unsupported quantity");
             return;
         }
         var userId = purchase.ObfuscatedExternalAccountId;

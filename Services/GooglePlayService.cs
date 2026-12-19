@@ -110,9 +110,6 @@ namespace Coflnet.Payments.Services
             }
         }
 
-        internal static bool IsSingleBundlePurchase(ProductPurchase purchase, string verifiedSku) =>
-            (purchase.ProductId == null || purchase.ProductId == verifiedSku) && (purchase.Quantity ?? 1) == 1;
-
         public Task<SubscriptionPurchaseV2> GetSubscriptionV2(string token) =>
             _androidPublisherService.Purchases.Subscriptionsv2.Get(_settings.PackageName, token).ExecuteAsync();
 

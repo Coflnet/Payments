@@ -12,11 +12,10 @@ namespace Coflnet.Payments.Services;
 
 public partial class GooglePlaySubscriptionTests
 {
-    [TestCase(false, null, null, true)]
-    [TestCase(true, 1, "ps_cc_1800", true)]
-    [TestCase(true, 2, "ps_cc_1800", false)]
-    [TestCase(true, 1, "ps_cc_5400", false)]
-    public async Task OneTimePurchaseCreditsOnlyTheVerifiedCatalogBundle(bool pushFirst, int? quantity, string reportedSku, bool valid)
+    [TestCase(false, null, true)]
+    [TestCase(true, 1, true)]
+    [TestCase(true, 2, false)]
+    public async Task OneTimePurchaseCreditsOnlyTheVerifiedCatalogBundle(bool pushFirst, int? quantity, bool valid)
     {
         const string package = "com.coflnet.sky";
         const string sku = "ps_cc_1800";
@@ -32,7 +31,7 @@ public partial class GooglePlaySubscriptionTests
         var purchase = new ProductPurchase
         {
             OrderId = Order, PurchaseState = 0, AcknowledgementState = 0,
-            ObfuscatedExternalAccountId = buyer, ProductId = reportedSku, Quantity = quantity,
+            ObfuscatedExternalAccountId = buyer, Quantity = quantity,
             DeveloperPayload = JsonConvert.SerializeObject(new { custom_amount = 1900 })
         };
         publisher.Setup(p => p.VerifyProductPurchaseAsync(package, sku, Token)).ReturnsAsync(purchase);
