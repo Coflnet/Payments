@@ -234,6 +234,8 @@ namespace Payments.Controllers
                 if (string.IsNullOrWhiteSpace(purchase.ObfuscatedExternalAccountId)
                     || purchase.ObfuscatedExternalAccountId != userId)
                     return CreateBadRequestResponse("Purchase is not linked to this account", purchaseState);
+                if ((purchase.Quantity ?? 1) != 1)
+                    return CreateBadRequestResponse("Purchase must contain one bundle", purchaseState);
 
                 try
                 {

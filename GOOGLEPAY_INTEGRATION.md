@@ -6,6 +6,8 @@ Payments verifies one-time CoflCoins purchases through the Android Publisher API
 
 `POST /api/googlepay/verify` accepts the Play product ID, purchase token, package, and Payments user ID. For a first credit, both verification and Play notifications require the account ID set through `setObfuscatedAccountId` at checkout. Verification checks it against the requested user ID.
 
+Keep multi-quantity checkout disabled for CoflCoins SKUs in Play Console. Payments credits one catalog bundle per purchase and leaves unsupported quantities unacknowledged for Play to refund.
+
 ```json
 {
   "productId": "coins_100",

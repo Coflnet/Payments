@@ -1,5 +1,7 @@
 # Google Pay Integration Guide for PWA
 
+> Archived examples. Use the [current Google Play Billing integration](../GOOGLEPAY_INTEGRATION.md) for CoflCoins and subscriptions.
+
 This guide explains how to integrate Google Pay In-App Billing into your Progressive Web App (PWA) and how to properly pass user IDs for transaction crediting.
 
 ## Overview
