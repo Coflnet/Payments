@@ -297,9 +297,14 @@ namespace Payments.Controllers
                     var charge = stripeEvent.Data.Object as Stripe.Charge;
                     var intentId = charge.PaymentIntentId;
                     _logger.LogInformation("stripe charge failed {IntentId} {Failure}", intentId, StripeChargeFailure.Describe(charge));
-                    var transaction = await db.PaymentRequests.Where(t => t.SessionId == intentId).FirstOrDefaultAsync();
+                    if (string.IsNullOrEmpty(intentId))
+                        return Ok();
+                    var transaction = await db.PaymentRequests.FirstOrDefaultAsync(t => t.Provider == "stripe" && t.SessionId == intentId);
                     if (transaction != null)
                     {
+                        // An earlier attempt can fail after this intent was paid or refunded.
+                        if (transaction.State is PaymentRequest.Status.PAID or PaymentRequest.Status.REFUND_PENDING or PaymentRequest.Status.REFUNDED)
+                            return Ok();
                         if (transaction.State == PaymentRequest.Status.FAILED)
                         {
                             // already failed once before tell stripe to expire the checkout session
@@ -314,8 +319,8 @@ namespace Payments.Controllers
                                 _logger.LogInformation($"no session found for {intentId}");
                             return Ok();
                         }
-                        transaction.State = PaymentRequest.Status.FAILED;
-                        await db.SaveChangesAsync();
+                        await db.PaymentRequests.Where(t => t.Id == transaction.Id && t.State == transaction.State)
+                            .ExecuteUpdateAsync(s => s.SetProperty(t => t.State, PaymentRequest.Status.FAILED));
                     }
                 }
                 else if (stripeEvent.Type == EventTypes.ChargeRefunded)

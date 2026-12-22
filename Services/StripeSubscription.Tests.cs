@@ -1035,6 +1035,22 @@ public class StripeSubscriptionTests : DirectSubscriptionTestBase
             """;
     }
 
+    [TestCase(PaymentRequest.Status.PAID, PaymentRequest.Status.PAID)]
+    [TestCase(PaymentRequest.Status.REFUND_PENDING, PaymentRequest.Status.REFUND_PENDING)]
+    [TestCase(PaymentRequest.Status.REFUNDED, PaymentRequest.Status.REFUNDED)]
+    [TestCase(PaymentRequest.Status.CREATED, PaymentRequest.Status.FAILED)]
+    public async Task ChargeDeclineOnlyFailsOpenPayments(PaymentRequest.Status state, PaymentRequest.Status expected)
+    {
+        var request = await SeedCheckout("stripe", "pi_1", premium, 9.69m);
+        request.State = state;
+        await db.SaveChangesAsync();
+
+        const string charge = """{"id":"ch_1","object":"charge","payment_intent":"pi_1","failure_code":"card_declined"}""";
+        Assert.That(await PostStripe(Service(stripe.Object), "charge.failed", charge), Is.TypeOf<OkResult>());
+        await db.Entry(request).ReloadAsync();
+        Assert.That(request.State, Is.EqualTo(expected));
+    }
+
     private async Task<IActionResult> PostStripe(SubscriptionService service, string type, string dataObject)
     {
         var json = $$$"""

@@ -122,7 +122,8 @@ public class TopUpControllerTests
 
     [TestCase("CH")]
     [TestCase("LI")]
-    public async Task PayPal_BlocksSwissVatAreaIpBeforeCreatingOrder(string ipCountry)
+    [TestCase("PE")]
+    public async Task PayPal_BlocksUnsupportedIpBeforeCreatingOrder(string ipCountry)
     {
         await using var fixture = await Fixture.Create(ipCountry);
 
@@ -133,13 +134,14 @@ public class TopUpControllerTests
         Assert.That(fixture.PayPal.CreatedOrder, Is.Null);
     }
 
-    [Test]
-    public async Task PayPal_BlocksSelectedSwissCountry()
+    [TestCase("ch")]
+    [TestCase(" pe ")]
+    public async Task PayPal_BlocksUnsupportedSelectedCountry(string country)
     {
         await using var fixture = await Fixture.Create("DE");
 
         Assert.ThrowsAsync<ApiException>(() => fixture.Controller.CreatePayPal(
-            "207906", "p_cc_1800", new TopUpOptions { Country = "ch", UserIp = "8.8.8.8" }));
+            "207906", "p_cc_1800", new TopUpOptions { Country = country, UserIp = "8.8.8.8" }));
         Assert.That(fixture.PayPal.CreatedOrder, Is.Null);
     }
 

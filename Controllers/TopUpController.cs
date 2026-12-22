@@ -414,8 +414,14 @@ namespace Payments.Controllers
             }
             var product = await GetTopupProduct(productId, "paypal");
             // the payer country is only known after approval (checked again in the callback), reject known signals early
-            EnsureCountryAllowed(options?.Country);
-            EnsureCountryAllowed(await ipCountryLookup.GetCountry(options?.UserIp));
+            static void CheckPayPalCountry(string country)
+            {
+                country = country?.Trim().ToUpperInvariant();
+                if (!SalesRestrictions.DoWeSellTo(country, null))
+                    throw new ApiException(SalesRestrictions.DirectProviderBlockedMessage(country));
+            }
+            CheckPayPalCountry(options?.Country);
+            CheckPayPalCountry(await ipCountryLookup.GetCountry(options?.UserIp));
             var (eurPrice, coinAmount, validatedCode, validatedDiscount) = await GetPriceAndCoins(options, product);
             
             // For PayPal, apply the LemonSqueezy discount code to the price directly
