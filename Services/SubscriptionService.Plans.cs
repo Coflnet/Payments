@@ -6,6 +6,7 @@ using Coflnet.Payments.Models;
 using Coflnet.Payments.Models.LemonSqueezy;
 using Coflnet.Payments.Services.Subscriptions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Coflnet.Payments.Services;
 
@@ -71,7 +72,7 @@ public partial class SubscriptionService
         var candidates = await context.TopUpProducts.Include(p => p.Groups)
             .Where(p => p.Type.HasFlag(Product.ProductType.SERVICE)).ToListAsync();
         var access = await AccessProduct(subscription);
-        return candidates.Where(p => CanChangePlan(subscription.Product, p) && provider.OffersPlan(p))
+        return candidates.Where(p => CanChangePlan(subscription.Product, p) && provider.OffersPlan(p) && !OnSameVariant(subscription, p))
             .OrderBy(p => p.Price).Select(p => new SubscriptionPlan(p.Slug, p.Title, p.Price,
                 p.CurrencyCode, p.OwnershipSeconds, p.SlotCount, TierRank(p) > TierRank(access))).ToList();
     }
@@ -96,25 +97,34 @@ public partial class SubscriptionService
         var target = await context.TopUpProducts.Include(p => p.Groups).SingleOrDefaultAsync(p => p.Slug == targetProductSlug);
         var provider = ProviderFor(subscription);
         if (target == null || !CanChangePlan(subscription.Product, target)
-            || !provider.CanChangePlan(subscription) || !provider.OffersPlan(target))
-            throw new ApiException("This subscription plan change is unavailable.");
+            || !provider.CanChangePlan(subscription) || !provider.OffersPlan(target) || OnSameVariant(subscription, target))
+            throw new ApiException(PlanChangeUnavailable);
         return await provider.ChangePlan(subscription, target);
     }
+
+    private const string PlanChangeUnavailable = "This subscription plan change is unavailable.";
+
+    /// <summary>
+    /// The subscription is already billed on <paramref name="target"/>'s dedicated Lemon Squeezy variant while it holds another plan
+    /// (a legacy or custom-price checkout on the shared variant): switching would patch the same variant and change nothing
+    /// </summary>
+    private bool OnSameVariant(UserSubscription subscription, TopUpProduct target) =>
+        SubscriptionProviders.Normalize(subscription.ProviderSlug) == SubscriptionProviders.LemonSqueezy
+        && subscription.ProviderVariantId is long current && target.Slug != subscription.Product.Slug
+        && lemonSqueezyService.SubscriptionVariants.TryGetValue(target.Slug, out var dedicated) && dedicated == current;
 
     private async Task<SubscriptionChangeResult> ChangeLemonSqueezyPlan(UserSubscription subscription, TopUpProduct target)
     {
         var externalId = subscription.ExternalId;
         var variantId = lemonSqueezyService.SubscriptionVariants[target.Slug];
-        await PrepareOwnership(subscription);
         await lemonSqueezyService.ValidateSubscriptionVariant(target, variantId);
         var remote = await lemonSqueezyService.GetSubscription(externalId);
         if (remote.Id != externalId || remote.Attributes.Status != "active" || remote.Attributes.EndsAt != null
             || remote.Attributes.FirstSubscriptionItem?.Quantity > 1)
             throw new ApiException("The subscription is not available for a plan change. Reload its status first.");
-        // Recover a change accepted by the provider before a lost response or interrupted DB write.
-        if (subscription.ProviderVariantId.HasValue && subscription.ProviderVariantId != remote.Attributes.VariantId
-            && remote.Attributes.VariantId == variantId)
-            return new(await SynchronizePlan(subscription, remote) ? "completed" : "pending");
+        if (remote.Attributes.VariantId == variantId)
+            return await RecoverAcceptedChange(subscription, remote);
+        await PrepareOwnership(subscription);
         subscription.ProviderVariantId = remote.Attributes.VariantId;
         await context.SaveChangesAsync();
         var before = await lemonSqueezyService.GetSubscriptionInvoicesAsync(externalId);
@@ -137,23 +147,26 @@ public partial class SubscriptionService
         return new(await ApplyPlan(subscription, target, updated, invoice) ? "completed" : "pending");
     }
 
+    /// <summary>
+    /// The provider already bills the target variant: a change it accepted before a lost response or interrupted DB write is
+    /// recovered; when that variant is the subscription's own (shared legacy variant), a patch would change nothing
+    /// </summary>
+    private async Task<SubscriptionChangeResult> RecoverAcceptedChange(UserSubscription subscription, Data remote)
+    {
+        if (!ProviderVariantChanged(subscription, remote))
+            throw new ApiException(PlanChangeUnavailable);
+        return new(await SynchronizePlan(subscription, remote) ? "completed" : "pending");
+    }
+
     // Dedicated variant mappings are authoritative after a plan change; checkout custom_data
     // continues to describe the original purchase and must not restore its old product.
     private async Task<bool> SynchronizePlan(UserSubscription subscription, Data remote)
     {
         if (remote.Id != subscription.ExternalId)
             throw new ApiException("Invalid subscription response.");
-        // Older checkouts used one variant with custom prices for several plans.
-        // Baseline their variant before interpreting a later variant change.
-        if (subscription.ProviderVariantId == null)
-        {
-            subscription.ProviderVariantId = remote.Attributes.VariantId;
-            return false;
-        }
-        if (subscription.ProviderVariantId == remote.Attributes.VariantId)
-            return true;
-        var slug = lemonSqueezyService.SubscriptionVariants.Where(p => p.Value == remote.Attributes.VariantId)
-            .Select(p => p.Key).SingleOrDefault();
+        if (!ProviderVariantChanged(subscription, remote))
+            return BaselineVariant(subscription, remote);
+        var slug = PlanSlugForVariant(remote.Attributes.VariantId);
         if (slug == null || remote.Attributes.Status is not ("active" or "cancelled"))
             return false;
         if (slug == subscription.Product.Slug)
@@ -173,6 +186,50 @@ public partial class SubscriptionService
             return false;
         await PrepareOwnership(subscription);
         return await ApplyPlan(subscription, target, remote, invoice);
+    }
+
+    /// <summary>
+    /// Whether the provider moved the subscription to another plan's variant. The variant alone does not name the plan:
+    /// legacy and custom-price checkouts share a fallback variant that may also be a plan's dedicated one
+    /// (LEMONSQUEEZY:SUBSCRIPTION_VARIANT_ID may equal a SUBSCRIPTION_VARIANTS entry), so a recorded variant only changes
+    /// when it differs. An unrecorded one (rows from before variants were stored) is a change only when it is another
+    /// plan's dedicated variant; otherwise it is the subscription's own and gets baselined.
+    /// </summary>
+    private bool ProviderVariantChanged(UserSubscription subscription, Data remote)
+    {
+        var variantId = remote.Attributes.VariantId;
+        if (subscription.ProviderVariantId is long stored)
+            return stored != variantId;
+        if (lemonSqueezyService.IsSharedFallbackVariant(variantId))
+            return false;
+        var slug = PlanSlugForVariant(variantId);
+        return slug != null && slug != subscription.Product.Slug;
+    }
+
+    /// <summary>Records an unchanged variant for rows that have none yet; true when one was already recorded</summary>
+    private static bool BaselineVariant(UserSubscription subscription, Data remote)
+    {
+        if (subscription.ProviderVariantId != null)
+            return true;
+        subscription.ProviderVariantId = remote.Attributes.VariantId;
+        return false;
+    }
+
+    /// <summary>The plan a dedicated variant is mapped to; null when the variant is unmapped or mapped to several plans</summary>
+    private string PlanSlugForVariant(long variantId)
+    {
+        var slugs = lemonSqueezyService.SubscriptionVariants.Where(p => p.Value == variantId).Select(p => p.Key).ToList();
+        if (slugs.Count <= 1)
+            return slugs.SingleOrDefault();
+        logger.LogError("Lemon Squeezy variant {VariantId} is mapped to several plans ({PlanSlugs}) in LEMONSQUEEZY:SUBSCRIPTION_VARIANTS; "
+            + "it is not treated as any plan until the mapping is fixed", variantId, string.Join(", ", slugs));
+        return null;
+    }
+
+    private async Task<TopUpProduct> PlanForVariant(long variantId)
+    {
+        var slug = PlanSlugForVariant(variantId);
+        return slug == null ? null : await context.TopUpProducts.Include(p => p.Groups).SingleOrDefaultAsync(p => p.Slug == slug);
     }
 
     private async Task<bool> ApplyPlan(UserSubscription subscription, TopUpProduct target, Data remote, SubscriptionInvoice invoice)

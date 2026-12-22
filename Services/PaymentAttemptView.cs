@@ -55,6 +55,8 @@ public static class PaymentAttemptView
     public static (PaymentAttemptState State, PaymentFailureReason? Reason) StateOf(PaymentRequest request, PaymentAttemptKind kind,
         DateTime now)
     {
+        if (request.State == Status.REFUNDED)
+            return (PaymentAttemptState.Refunded, null);
         if (request.State == Status.REFUND_PENDING)
             return (PaymentAttemptState.RefundPending, request.FailureReason);
         if (request.GrantedAt != null)
@@ -62,7 +64,6 @@ public static class PaymentAttemptView
         return request.State switch
         {
             Status.PAID => PaidState(request, kind),
-            Status.REFUNDED => (PaymentAttemptState.Succeeded, null),
             Status.FAILED => (PaymentAttemptState.Failed, request.FailureReason),
             Status.EXPIRED => (PaymentAttemptState.Expired, request.FailureReason ?? PaymentFailureReason.CheckoutExpired),
             Status.CANCELED or Status.REJECTED => (PaymentAttemptState.Canceled, request.FailureReason),

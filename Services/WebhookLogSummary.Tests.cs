@@ -124,6 +124,24 @@ public class WebhookLogSummaryTests
         Assert.That(summary, Does.Not.Contain("secret-purchase-token"));
     }
 
+    [Test]
+    public void LemonSqueezyInvoiceIsSummarizedWithoutBuyer()
+    {
+        var webhook = System.Text.Json.JsonSerializer.Deserialize<Coflnet.Payments.Models.LemonSqueezy.Webhook>("""
+            {"meta":{"event_name":"subscription_payment_success","test_mode":false,
+               "custom_data":{"user_id":"erika@example.test"}},
+             "data":{"type":"subscription-invoices","id":"4711","attributes":{"subscription_id":1390958,"status":"paid",
+               "billing_reason":"renewal","total":3570,"currency":"EUR","user_name":"Erika Mustermann","user_email":"erika@example.test"}}}
+            """);
+
+        var summary = WebhookLogSummary.OfLemonSqueezy(webhook);
+
+        Assert.That(summary, Is.EqualTo(
+            "Lemon Squeezy event subscription_payment_success subscription-invoices 4711 subscription=1390958 status=paid billing=renewal test=False amount=3570 EUR"));
+        AssertNoPersonalData(summary);
+        Assert.That(WebhookLogSummary.OfLemonSqueezy(null), Is.EqualTo("Lemon Squeezy event (not parsed)"));
+    }
+
     private static void AssertNoPersonalData(string summary)
     {
         foreach (var value in PersonalData)

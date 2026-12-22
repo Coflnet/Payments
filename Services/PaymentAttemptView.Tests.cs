@@ -35,7 +35,7 @@ public class PaymentAttemptViewTests
     [TestCase(Status.CREATED, PaymentFailureReason.CheckoutExpired, PaymentAttemptState.Expired, PaymentFailureReason.CheckoutExpired)]
     [TestCase(Status.PAID, null, PaymentAttemptState.Succeeded, null)]
     [TestCase(Status.PAID, PaymentFailureReason.Declined, PaymentAttemptState.Succeeded, null)]
-    [TestCase(Status.REFUNDED, null, PaymentAttemptState.Succeeded, null)]
+    [TestCase(Status.REFUNDED, null, PaymentAttemptState.Refunded, null)]
     [TestCase(Status.FAILED, PaymentFailureReason.CountryNotSupported, PaymentAttemptState.Failed, PaymentFailureReason.CountryNotSupported)]
     [TestCase(Status.FAILED, null, PaymentAttemptState.Failed, null)]
     [TestCase(Status.EXPIRED, null, PaymentAttemptState.Expired, PaymentFailureReason.CheckoutExpired)]
@@ -44,6 +44,11 @@ public class PaymentAttemptViewTests
     [TestCase(Status.REFUND_PENDING, PaymentFailureReason.CountryNotSupported, PaymentAttemptState.RefundPending, PaymentFailureReason.CountryNotSupported)]
     public void ATopUpReadsAsItsStateAndFailure(Status state, PaymentFailureReason? reason, PaymentAttemptState expected, PaymentFailureReason? expectedReason) =>
         Assert.That(View(Request(state, reason)), Is.EqualTo((expected, expectedReason)));
+
+    [Test]
+    public void AFullRefundTakesPrecedenceOverAnEarlierGrant() =>
+        Assert.That(View(Request(Status.REFUNDED, PaymentFailureReason.Declined, granted: true)),
+            Is.EqualTo((PaymentAttemptState.Refunded, (PaymentFailureReason?)null)));
 
     /// <summary>A subscription checkout is PAID when the checkout completes, its access comes with the first granted payment</summary>
     [TestCase(Status.PAID, null, false, PaymentAttemptState.Processing)]

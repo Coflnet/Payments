@@ -179,7 +179,7 @@ namespace Payments.Controllers
                     var providerCountry = GetStripePaymentCountry(paymentIntent.PaymentMethod);
                     var paymentCountry = providerCountry
                         ?? session.Metadata.GetValueOrDefault("fallbackCountry")?.ToUpperInvariant();
-                    if (paymentCountry == null || !DoWeSellto(paymentCountry, null))
+                    if (!AcceptsStripeCheckout(paymentCountry, session))
                     {
                         if (paymentIntent.Status == "requires_capture")
                         {
@@ -392,11 +392,62 @@ namespace Payments.Controllers
             }
 
             _logger.LogInformation("Received verified callback from Lemon Squeezy");
-            var webhook = System.Text.Json.JsonSerializer.Deserialize<Coflnet.Payments.Models.LemonSqueezy.Webhook>(payload, new System.Text.Json.JsonSerializerOptions
+            Coflnet.Payments.Models.LemonSqueezy.Webhook webhook = null;
+            try
             {
-                PropertyNameCaseInsensitive = true,
-                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
-            });
+                webhook = System.Text.Json.JsonSerializer.Deserialize<Coflnet.Payments.Models.LemonSqueezy.Webhook>(payload, new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true,
+                    NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
+                });
+                return await ProcessLemonSqueezy(webhook);
+            }
+            catch (Exception e)
+            {
+                await LogLemonSqueezyFailure(e, webhook);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// A failed Lemon Squeezy webhook is retried by the provider a few times and then dropped, so a failure that
+        /// would keep a payment from being credited must show up in the logs: one error naming the webhook, the subscription
+        /// and its owner as stored here (custom data is buyer-controlled). Retryable conflicts are only warnings.
+        /// </summary>
+        private async Task LogLemonSqueezyFailure(Exception e, Coflnet.Payments.Models.LemonSqueezy.Webhook webhook)
+        {
+            var level = e is SubscriptionBusyException or TransactionService.DupplicateTransactionException ? LogLevel.Warning : LogLevel.Error;
+            var subscriptionId = LemonSqueezySubscriptionId(webhook);
+            _logger.Log(level, e, "Lemon Squeezy callback failed for {LemonSqueezyEvent}: subscription {SubscriptionId} of user {UserId}",
+                WebhookLogSummary.OfLemonSqueezy(webhook), subscriptionId, await StoredSubscriptionOwner(subscriptionId));
+        }
+
+        private static string LemonSqueezySubscriptionId(Coflnet.Payments.Models.LemonSqueezy.Webhook webhook) => webhook?.Data switch
+        {
+            { Type: "subscriptions" } data => data.Id,
+            { Attributes.SubscriptionId: > 0 } data => data.Attributes.SubscriptionId.ToString(CultureInfo.InvariantCulture),
+            _ => null
+        };
+
+        /// <summary>The owner of the stored subscription; a failing lookup must not hide the failure being logged</summary>
+        private async Task<string> StoredSubscriptionOwner(string subscriptionId)
+        {
+            if (subscriptionId == null)
+                return null;
+            try
+            {
+                return await db.Subscriptions.AsNoTracking().Where(s => s.ExternalId == subscriptionId)
+                    .OrderByDescending(s => s.UpdatedAt).Select(s => s.User.ExternalId).FirstOrDefaultAsync();
+            }
+            catch (Exception lookupError)
+            {
+                _logger.LogWarning(lookupError, "Could not look up the owner of Lemon Squeezy subscription {SubscriptionId}", subscriptionId);
+                return null;
+            }
+        }
+
+        private async Task<IActionResult> ProcessLemonSqueezy(Coflnet.Payments.Models.LemonSqueezy.Webhook webhook)
+        {
             var data = webhook.Data;
             var meta = webhook.Meta;
             // Buyers can attach their own custom data to any checkout via URL parameters, so only
@@ -610,12 +661,14 @@ namespace Payments.Controllers
             }
             else if ((meta.EventName is "subscription_payment_success" or "subscription_payment_recovered") && data.Attributes.Status == "paid")
             {
-                if (await db.PaymentRecords.AnyAsync(p => p.Provider == "lemonsqueezy"
-                    && p.IsSubscriptionPayment && p.ExternalTransactionId == data.Id))
+                if (await LemonSqueezyInvoiceStatus(data.Id) is { } recorded)
+                {
+                    await RecordLemonSqueezyRenewalOutcome(data.Id, recorded);
                     return Ok();
+                }
                 var effectiveCustomData = await subscriptionService.PaymentReceived(webhook);
-                await RecordLemonSqueezyRenewalRecovered(data.Id);
                 var fullyRefunded = await db.RefundedSubscriptionInvoices.AnyAsync(i => i.InvoiceId == data.Id);
+                var paymentStatus = fullyRefunded ? PaymentRecordStatus.Refunded : PaymentRecordStatus.Confirmed;
                 if (data.Attributes.Total > 0)
                 {
                     await paymentEventProducer.ProduceEvent(new PaymentEvent
@@ -657,7 +710,7 @@ namespace Payments.Controllers
                     ProductId = effectiveCustomData.ProductId,
                     CoinAmount = effectiveCustomData.CoinAmount,
                     PaidAt = data.Attributes.CreatedAt,
-                    Status = fullyRefunded ? PaymentRecordStatus.Refunded : PaymentRecordStatus.Confirmed,
+                    Status = paymentStatus,
                     RefundedAmount = fullyRefunded ? data.Attributes.Total / 100m : 0,
                     BuyerEmail = data.Attributes.UserEmail,
                     BuyerName = data.Attributes.UserName,
@@ -665,6 +718,7 @@ namespace Payments.Controllers
                     IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
                     IsSubscriptionPayment = true
                 });
+                await RecordLemonSqueezyRenewalOutcome(data.Id, paymentStatus);
             }
             else if (meta.EventName is "subscription_updated" or "subscription_plan_changed" or "subscription_created" or "subscription_cancelled"
                 or "subscription_resumed" or "subscription_expired" or "subscription_paused" or "subscription_unpaused")
@@ -672,9 +726,12 @@ namespace Payments.Controllers
             else if (meta.EventName == "subscription_payment_refunded")
             {
                 await subscriptionService.RefundPayment(webhook);
-                await MarkPaymentRefunded(data.Attributes.Identifier ?? "ls-invoice-" + data.Id, "lemonsqueezy",
-                    data.Attributes.RefundedAmount / 100m, data.Attributes.Refunded || data.Attributes.Status == "refunded"
-                        || (data.Attributes.Total > 0 && data.Attributes.RefundedAmount >= data.Attributes.Total));
+                var fullyRefunded = data.Attributes.Refunded || data.Attributes.Status == "refunded"
+                    || (data.Attributes.Total > 0 && data.Attributes.RefundedAmount >= data.Attributes.Total);
+                var status = await MarkPaymentRefunded(data.Attributes.Identifier ?? "ls-invoice-" + data.Id, "lemonsqueezy",
+                    data.Attributes.RefundedAmount / 100m, fullyRefunded);
+                if ((fullyRefunded ? PaymentRecordStatus.Refunded : status) is { } outcome)
+                    await RecordLemonSqueezyRenewalOutcome(data.Id, outcome);
             }
             else if (meta.EventName == "subscription_payment_failed")
             {
@@ -1309,6 +1366,15 @@ namespace Payments.Controllers
             return false;
         }
 
+        internal static bool AcceptsStripeCheckout(string paymentCountry, Stripe.Checkout.Session session)
+        {
+            // The card issuer and the billing address can be in different countries.
+            var address = session.CustomerDetails?.Address;
+            return paymentCountry != null && DoWeSellto(paymentCountry, null)
+                && (session.ManagedPayments?.Enabled == true
+                    || !SalesRestrictions.IsNorthernIreland(address?.Country ?? paymentCountry, address?.PostalCode));
+        }
+
         private static string GetStripePaymentCountry(Stripe.PaymentMethod paymentMethod)
         {
             var country = paymentMethod?.Type switch
@@ -1412,7 +1478,7 @@ namespace Payments.Controllers
         /// <summary>
         /// Marks a payment record as refunded by external order ID
         /// </summary>
-        private async Task MarkPaymentRefunded(string externalOrderId, string provider, decimal? refundedAmount = null, bool isFullRefund = true)
+        private async Task<PaymentRecordStatus?> MarkPaymentRefunded(string externalOrderId, string provider, decimal? refundedAmount = null, bool isFullRefund = true)
         {
             try
             {
@@ -1437,12 +1503,14 @@ namespace Payments.Controllers
                     _logger.LogInformation(
                         "PaymentRecord refund updated for {Provider} with status {Status} and amount {RefundedAmount}",
                         provider, record.Status, record.RefundedAmount);
+                    return record.Status;
                 }
             }
             catch (Exception ex) when (provider != "googlepay")
             {
                 _logger.LogError(ex, "Failed to mark PaymentRecord refunded for {ExternalOrderId}", externalOrderId);
             }
+            return null;
         }
 
         /// <summary>

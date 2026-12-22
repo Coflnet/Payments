@@ -211,6 +211,8 @@ namespace Payments.Controllers
                 }
                 var orderId = purchase.OrderId;
                 var purchaseState = purchase.PurchaseState;
+                if (string.IsNullOrWhiteSpace(orderId))
+                    return CreateBadRequestResponse("Purchase has no Play order ID", purchaseState);
 
                 // Get product from database
                 var product = await GetProductByProvider(productId, logContext);
@@ -219,14 +221,21 @@ namespace Payments.Controllers
                     return CreateBadRequestResponse("Product not supported");
                 }
 
+                Task<bool> HasMatchingCredit() => _db.FiniteTransactions.AnyAsync(t =>
+                    t.ProductId == product.Id && t.User.ExternalId == userId && t.Reference == orderId && t.Amount > 0);
+
                 if (purchase.AcknowledgementState == 1)
                 {
-                    var credited = await _db.FiniteTransactions.AnyAsync(t =>
-                        t.ProductId == product.Id && t.User.ExternalId == userId && t.Reference == orderId && t.Amount > 0);
-                    return credited
+                    return await HasMatchingCredit()
                         ? Ok(new GooglePlayPurchaseResponse { IsValid = true, PurchaseState = purchaseState })
                         : CreateBadRequestResponse("Purchase already acknowledged without a matching credit", purchaseState);
                 }
+
+                if (string.IsNullOrWhiteSpace(purchase.ObfuscatedExternalAccountId)
+                    || purchase.ObfuscatedExternalAccountId != userId)
+                    return CreateBadRequestResponse("Purchase is not linked to this account", purchaseState);
+                if ((purchase.Quantity ?? 1) != 1)
+                    return CreateBadRequestResponse("Purchase must contain one bundle", purchaseState);
 
                 try
                 {
@@ -234,6 +243,8 @@ namespace Payments.Controllers
                 }
                 catch (TransactionService.DupplicateTransactionException)
                 {
+                    if (!await HasMatchingCredit())
+                        return CreateBadRequestResponse("Purchase already credited without a matching credit", purchaseState);
                     await _googlePlayService.AcknowledgeProductPurchaseAsync(packageName, productId, purchaseToken);
                     return Ok(new GooglePlayPurchaseResponse { IsValid = true, PurchaseState = purchaseState });
                 }

@@ -109,10 +109,10 @@ public class SubscriptionRouting
     /// Takes one snapshot of the routing state (the US cap of the buyer's state); a request routes with a single snapshot so a concurrent
     /// refresh of the cap cannot change the decision half way. Pass <paramref name="usCapReached"/> to fix the state.
     /// </summary>
-    /// <param name="region">The buyer's state (see <see cref="UsDirectSubscriptionCap.NormalizeRegion"/>); only used for US buyers.
+    /// <param name="region">US state for the cap, or NIR for a Northern Ireland billing postcode.
     /// Unknown counts as the cap reached (conservative), unless there is no cap at all.</param>
     public Snapshot Capture(string region = null, bool? usCapReached = null) =>
-        new(this, usCapReached ?? usCap?.ReachedFor(region) == true);
+        new(this, usCapReached ?? usCap?.ReachedFor(region) == true, string.Equals(region, "NIR", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// True when Coflnet sells directly (and handles VAT) to this country
@@ -158,21 +158,25 @@ public class SubscriptionRouting
     {
         private readonly SubscriptionRouting routing;
         private readonly bool usCapReached;
+        private readonly bool northernIreland;
 
-        internal Snapshot(SubscriptionRouting routing, bool usCapReached)
+        internal Snapshot(SubscriptionRouting routing, bool usCapReached, bool northernIreland)
         {
             this.routing = routing;
             this.usCapReached = usCapReached;
+            this.northernIreland = northernIreland;
         }
 
         /// <inheritdoc cref="SubscriptionRouting.IsDirectCountry"/>
         public bool IsDirectCountry(string country) => Normalize(country) is string c && IsDirect(c);
 
         /// <summary>
-        /// Direct country, except the US once <see cref="UsDirectSubscriptionCap"/> is reached: those buyers go to Managed Payments.
+        /// Northern Ireland and capped US states use Managed Payments where available.
         /// </summary>
         private bool IsDirect(string country) =>
-            routing.directCountries.Contains(country) && !(country == UsDirectSubscriptionCap.Country && usCapReached);
+            routing.directCountries.Contains(country)
+            && !(country == UsDirectSubscriptionCap.Country && usCapReached)
+            && !(country == "GB" && northernIreland);
 
         /// <inheritdoc cref="SubscriptionRouting.StripeMode"/>
         public StripeCheckoutMode? StripeMode(string country)

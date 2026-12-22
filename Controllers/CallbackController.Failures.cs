@@ -172,28 +172,27 @@ public partial class CallbackController
 
     // ---- Stripe subscriptions ----
 
-    /// <summary>invoice.payment_failed: the first invoice of a not yet granted checkout fails that checkout, any other a renewal</summary>
+    /// <summary>Records failures of Stripe checkout and renewal invoices.</summary>
     private Task RecordStripeInvoicePaymentFailed(Invoice invoice) =>
-        TryRecord(() => FailStripeInvoicePayment(invoice), "stripe invoice failure");
+        TryRecord(() => FailStripeInvoice(StripeInvoiceInfo.From(invoice)), "stripe invoice failure");
 
-    private async Task FailStripeInvoicePayment(Invoice invoice)
+    private async Task FailStripeInvoice(StripeInvoiceInfo invoice, PaymentFailure failure = null)
     {
-        var info = StripeInvoiceInfo.From(invoice);
-        if (string.IsNullOrEmpty(info.SubscriptionId))
+        // An update can bill either a plan change or a new period. It does not identify a renewal on its own.
+        if (string.IsNullOrEmpty(invoice.SubscriptionId) || invoice.BillingReason is not ("subscription_create" or "subscription_cycle"))
             return;
-        var error = await stripeFailures.GetInvoicePaymentError(info.Id);
-        await FailStripeInvoice(info, StripeFailure(error?.Code, error?.DeclineCode));
-    }
-
-    private async Task FailStripeInvoice(StripeInvoiceInfo invoice, PaymentFailure failure)
-    {
+        if (failure == null)
+        {
+            var error = await stripeFailures.GetInvoicePaymentError(invoice.Id);
+            failure = StripeFailure(error?.Code, error?.DeclineCode);
+        }
         var metadata = invoice.SubscriptionMetadata;
         var requestId = int.TryParse(metadata?.GetValueOrDefault(StripeMetadata.PaymentRequestId), out var id) ? id : (int?)null;
         var checkout = await attempts.FindCheckout(StripeProvider, requestId, null);
-        // only the first invoice pays the checkout; a renewal of a subscription whose checkout was never marked granted is no checkout
-        if (checkout is { Granted: false } && invoice.BillingReason == "subscription_create")
+        if (invoice.BillingReason == "subscription_create")
         {
-            await attempts.FailSubscriptionCheckout(checkout.Id, failure);
+            if (checkout is { Granted: false })
+                await attempts.FailSubscriptionCheckout(checkout.Id, failure);
             return;
         }
         var userId = metadata?.GetValueOrDefault(StripeMetadata.UserId) ?? checkout?.UserId;
@@ -215,8 +214,7 @@ public partial class CallbackController
     }
 
     /// <summary>
-    /// A subscription grant was recorded (access exists): its checkout was granted, or a failed renewal was paid after all.
-    /// Prorations and term switches are no checkout and leave the requests alone.
+    /// Marks a granted checkout or recovered renewal. Prorations and term switches have no payment attempt.
     /// </summary>
     internal Task RecordSubscriptionAttemptSuccess(SubscriptionPaymentOutcome outcome, string provider, CheckoutOf checkout)
     {
@@ -233,7 +231,7 @@ public partial class CallbackController
             return attempts.GrantRenewal(StripeKey(outcome.PaymentId));
         if (outcome.Subscription.User is not { } user)
             return Task.CompletedTask;
-        return attempts.GrantOpenRenewals(provider, outcome.Subscription.ExternalId, user.Id, outcome.PaymentId);
+        return attempts.GrantOpenRenewals(provider, outcome.Subscription.ExternalId, user.Id, outcome.PaymentId, outcome.PaidAt);
     }
 
     private async Task GrantCheckout(SubscriptionPaymentOutcome outcome, string provider, CheckoutOf checkout)
@@ -331,11 +329,16 @@ public partial class CallbackController
     private async Task FailPayPalSubscriptionPayment(string subscriptionId, string eventTime)
     {
         var remote = await subscriptionService.PayPalSubscriptionDetails(subscriptionId);
-        var failed = remote?.BillingInfo?.LastFailedPayment;
+        var billingInfo = remote?.BillingInfo;
+        var failed = billingInfo?.LastFailedPayment;
+        var failureTime = failed?.Time ?? eventTime;
+        var failedAt = SubscriptionService.ParseTime(failureTime);
+        if (failedAt != null && SubscriptionService.ParseTime(billingInfo?.LastPayment?.Time) >= failedAt)
+            return;
         var reasonCode = failed?.ReasonCode;
         var failure = new PaymentFailure(PaymentFailureClassifier.FromPayPalSubscription(reasonCode), reasonCode);
         var checkout = await attempts.FindCheckout(PayPalProvider, null, subscriptionId);
-        if (checkout is { Granted: false } && remote?.BillingInfo?.LastPayment == null)
+        if (checkout is { Granted: false } && billingInfo?.LastPayment == null)
         {
             await attempts.FailSubscriptionCheckout(checkout.Id, failure);
             return;
@@ -349,9 +352,9 @@ public partial class CallbackController
         var renewal = owner with
         {
             Amount = SubscriptionService.ParseMoney(failed?.Amount?.Value), Currency = failed?.Amount?.CurrencyCode,
-            RenewalSubscriptionId = subscriptionId
+            RenewalSubscriptionId = subscriptionId, OccurredAt = failedAt
         };
-        await attempts.FailRenewal(PayPalKey($"{subscriptionId}@{failed?.Time ?? eventTime}"), renewal, failure);
+        await attempts.FailRenewal(PayPalKey($"{subscriptionId}@{failureTime}"), renewal, failure);
     }
 
     private async Task<RecordedRequest> PayPalSubscriptionOwner(string subscriptionId, SubscriptionCheckout checkout)
@@ -399,17 +402,38 @@ public partial class CallbackController
             _logger.LogWarning("Failed Lemon Squeezy payment {InvoiceId} has no known user or subscription, not recorded", data?.Id);
             return;
         }
-        var reference = string.IsNullOrWhiteSpace(data.Id) ? $"{subscriptionId}@{data.Attributes.UpdatedAt:O}" : data.Id;
+        var hasInvoiceId = !string.IsNullOrWhiteSpace(data.Id);
+        var reference = hasInvoiceId ? data.Id : $"{subscriptionId}@{data.Attributes.UpdatedAt:O}";
         var productId = stored == null ? customData?.ProductId : stored.ProductId;
         var renewal = new RecordedRequest(userId, ProductId: productId, Amount: data.Attributes.Total / 100m,
             RenewalSubscriptionId: subscriptionId, Currency: data.Attributes.Currency);
-        await attempts.FailRenewal(new AttemptKey(SubscriptionProviders.LemonSqueezy, reference), renewal,
-            new PaymentFailure(PaymentFailureReason.Declined));
+        var key = new AttemptKey(SubscriptionProviders.LemonSqueezy, reference);
+        var status = hasInvoiceId ? await LemonSqueezyInvoiceStatus(data.Id) : null;
+        if (status == null)
+        {
+            await attempts.FailRenewal(key, renewal, new PaymentFailure(PaymentFailureReason.Declined));
+            // The invoice outcome can be recorded concurrently with the failure.
+            if (hasInvoiceId)
+                status = await LemonSqueezyInvoiceStatus(data.Id);
+        }
+        if (status is { } recorded)
+            await ApplyLemonSqueezyRenewalOutcome(key, recorded);
     }
 
-    /// <summary>subscription_payment_success/recovered: the invoice that failed before was paid</summary>
-    private Task RecordLemonSqueezyRenewalRecovered(string invoiceId) =>
-        TryRecord(() => attempts.GrantRenewal(new AttemptKey(SubscriptionProviders.LemonSqueezy, invoiceId)), "lemonsqueezy recovered");
+    private Task<PaymentRecordStatus?> LemonSqueezyInvoiceStatus(string invoiceId) =>
+        db.PaymentRecords.Where(p => p.Provider == SubscriptionProviders.LemonSqueezy && p.IsSubscriptionPayment
+            && p.ExternalTransactionId == invoiceId).Select(p => (PaymentRecordStatus?)p.Status).FirstOrDefaultAsync();
+
+    private Task RecordLemonSqueezyRenewalOutcome(string invoiceId, PaymentRecordStatus status) =>
+        TryRecord(() => ApplyLemonSqueezyRenewalOutcome(new AttemptKey(SubscriptionProviders.LemonSqueezy, invoiceId), status),
+            "lemonsqueezy renewal outcome");
+
+    private Task ApplyLemonSqueezyRenewalOutcome(AttemptKey key, PaymentRecordStatus status) => status switch
+    {
+        PaymentRecordStatus.Refunded => attempts.RefundRenewal(key),
+        PaymentRecordStatus.Confirmed or PaymentRecordStatus.PartiallyRefunded => attempts.GrantRenewal(key),
+        _ => Task.CompletedTask
+    };
 }
 
 internal enum PayPalCaptureOutcome { Completed, Pending, ActionRequired, Failed }

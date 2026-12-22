@@ -689,10 +689,9 @@ reading it as before. The buyer's status (`PaymentAttemptStatus`) is derived fro
   (`I-...@time`) or the Lemon Squeezy invoice. Lemon Squeezy one-time checkouts are not recorded. No personal data is added.
 - **Failed renewals and CoinGate orders** get a request of their own, keyed by that reference in `SessionId` (one per reference and
   provider: a partial unique index). Renewal requests carry `RenewalSubscriptionId` and are `FAILED` (`PAID` with `GrantedAt` once
-  the renewal is paid after all: the request of that invoice for Stripe and Lemon Squeezy; for PayPal, whose sales name no failed
-  payment, every open failure of the subscription since the previous paid sale (`PaymentRecords`, not the sale paid now) or the
-  last granted renewal, whichever is later, so failures of an earlier unpaid cycle stay failed; or `REFUND_PENDING` if a paid renewal is refused, as any manually refunded payment,
-  which then holds the amount that was taken and no failure reason); CoinGate requests
+  the renewal is paid after all: the request of that invoice for Stripe and Lemon Squeezy, or the open failures between the previous and
+  current paid sales for PayPal). PayPal failures use the provider's failure time when available, and a failure already followed by a
+  confirmed payment is skipped. A refused paid renewal is `REFUND_PENDING` and holds the amount taken. CoinGate requests
   are created by the first callback in its end state (`FAILED`, `EXPIRED`, `CANCELED` or `PAID`). Neither is ever an open checkout, so
   they are never reused or counted by the limits, and the checkout lookups exclude renewal requests.
 - **Recording** is best effort everywhere: an error is logged and never fails the webhook, so it never blocks crediting, never runs
@@ -703,20 +702,25 @@ reading it as before. The buyer's status (`PaymentAttemptStatus`) is derived fro
 - Stripe failure handling uses a separate client with a five-second timeout per request and no retries. Each process runs up to
   four operations at once. When all slots are busy, Payments skips the operation and logs its name at Information level.
   This includes `ExpireSession`, so a repeat decline can leave the checkout open. Payments records known checkouts and invoices
-  with the details available. A charge that needs a lookup to identify its checkout or invoice can go unmatched.
+  with the details available. An event without details preserves an existing failure reason. A charge that needs a lookup to identify
+  its checkout or invoice can go unmatched.
 - **`charge.failed`**: a request found by the payment intent is paid (a late decline of an earlier try in the same checkout, left
   alone: it no longer turns the paid request into `FAILED`) or was failed before (recorded directly). Otherwise Stripe is asked for
   the checkout session of the intent and, only for a charge of a customer, for the subscription invoice it paid. A charge without a
   payment intent touches no request.
+- Stripe subscription failures enter payment history for `subscription_create` when the checkout is known and awaiting its first
+  grant, and for `subscription_cycle` as a renewal. Stripe also sends `subscription_update` for prorations, term changes, and some
+  first scheduled four-week renewals and extension invoices. Those failures stay out of payment history. Payment processing and
+  access still follow the subscription invoice.
 - **Kinds**: `TopUp`, `SubscriptionCheckout`, `SubscriptionRenewal`.
-- **States**: `Started` (checkout opened), `Processing`, `ActionRequired`, `Succeeded`, `Failed`, `Expired`, `Canceled`, `RefundPending`,
-  derived in this order: `REFUND_PENDING` is `RefundPending`; granted, `PAID` (subscription checkouts only once granted, before that
-  `Processing`, or `Failed` if its first payment failed) and `REFUNDED` are `Succeeded`; `FAILED` is `Failed`, `EXPIRED` is `Expired`,
-  `CANCELED` and `REJECTED` are `Canceled`; an open request with a recorded failure is `Failed` (`Expired` for an expired checkout
-  session), otherwise `PROCESSING` is `Processing`, `WAITING` is `ActionRequired`, and `Started` unless it is older than 24 hours
-  (then `Expired`, abandoned PayPal orders get no webhook). `Succeeded` and `RefundPending` are final; a late failure or expiry never
-  overwrites them. A `Failed` checkout can still succeed (the buyer retried in the same Stripe checkout); `FailedTries` counts the
-  failures (the same reason again within two minutes counts once).
+- **States**. `REFUNDED` reads as `Refunded` after a full refund is recorded on the attempt. `REFUND_PENDING` reads as `RefundPending`.
+  Otherwise a granted request or a paid top-up or renewal is `Succeeded`. A paid subscription checkout stays `Processing` until
+  access is granted, or reads as `Failed` if its first payment failed. `FAILED`, `EXPIRED`, `CANCELED` and `REJECTED` read as
+  `Failed`, `Expired`, `Canceled` and `Canceled`, respectively. An open request with a recorded failure reads as `Failed`
+  (`Expired` for an expired checkout session), otherwise `PROCESSING` is `Processing`, `WAITING` is `ActionRequired`, and
+  `Started` reads as `Expired` after 24 hours. `Succeeded`, `RefundPending` and `Refunded` end checkout polling. A late failure
+  or expiry never overwrites them. A `Failed` checkout can still succeed after a retry in the same Stripe checkout. `FailedTries`
+  counts the failures (the same reason again within two minutes counts once).
 - **Reasons** (`PaymentFailureReason`): `Declined`, `InsufficientFunds`, `CardExpired`, `IncorrectDetails`, `AuthenticationFailed`,
   `PaymentMethodNotSupported`, `TryAgainLater`, `CountryNotSupported`, `PurchaseLimitReached`, `CryptoUnderpaid`, `CheckoutExpired`,
   `ProviderError`, `Unknown`, mapped from the provider codes by `PaymentFailureClassifier`. Suspected fraud (stolen or lost card,

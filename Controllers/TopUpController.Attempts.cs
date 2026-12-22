@@ -19,8 +19,7 @@ public partial class TopUpController
     /// </summary>
     /// <param name="userId">The user whose attempts to list</param>
     /// <param name="limit">How many to return, 1 to 20</param>
-    [HttpGet]
-    [Route("attempts/u/{userId}")]
+    [HttpGet("attempts/u/{userId}", Name = "topUpAttemptsUUserIdGet")]
     [ProducesResponseType(typeof(List<PaymentAttemptStatus>), 200)]
     public async Task<ActionResult<List<PaymentAttemptStatus>>> GetPaymentAttempts(string userId, [FromQuery] int limit = 10)
     {
@@ -33,8 +32,7 @@ public partial class TopUpController
     /// </summary>
     /// <param name="userId">The user the attempt belongs to</param>
     /// <param name="reference">The id of the checkout (for Stripe the <c>session_id</c> of the success url)</param>
-    [HttpGet]
-    [Route("attempts/u/{userId}/{reference}")]
+    [HttpGet("attempts/u/{userId}/{reference}", Name = "topUpAttemptsUUserIdReferenceGet")]
     [ProducesResponseType(typeof(PaymentAttemptStatus), 200)]
     [ProducesResponseType(404)]
     public async Task<ActionResult<PaymentAttemptStatus>> GetPaymentAttempt(string userId, string reference)

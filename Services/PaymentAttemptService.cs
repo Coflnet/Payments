@@ -23,7 +23,7 @@ public record PaymentFailure(PaymentFailureReason Reason, string Code = null, st
 /// <paramref name="Currency"/> is the currency the provider charged <paramref name="Amount"/> in
 /// </summary>
 public record RecordedRequest(string UserId, string ProductSlug = null, int? ProductId = null, decimal? Amount = null,
-    string RenewalSubscriptionId = null, string Currency = null);
+    string RenewalSubscriptionId = null, string Currency = null, DateTime? OccurredAt = null);
 
 /// <summary>The checkout request of a subscription and whether its access was granted</summary>
 public record SubscriptionCheckout(int Id, string UserId, string ProductSlug, bool Granted);
@@ -147,28 +147,34 @@ public class PaymentAttemptService
     public Task GrantRenewal(AttemptKey renewal) =>
         Update(db => GrantFailedRenewals(ByKey(db, renewal).Where(r => r.RenewalSubscriptionId != null)));
 
+    /// <summary>Marks an existing renewal attempt fully refunded without creating a request.</summary>
+    internal Task RefundRenewal(AttemptKey renewal) => Update(db => ByKey(db, renewal)
+        .Where(r => r.RenewalSubscriptionId != null && (r.State == Status.FAILED || r.State == Status.PAID))
+        .ExecuteUpdateAsync(s => s.SetProperty(r => r.State, Status.REFUNDED).SetProperty(r => r.UpdatedAt, DateTime.UtcNow)));
+
     /// <summary>
     /// A renewal of the subscription was paid (PayPal names no invoice, it records one failed renewal per failure time): every open
-    /// failure since the previous paid sale (or the last granted renewal) belongs to the cycle paid now; older failures stay failed
+    /// failure between the previous and current paid sales belongs to the cycle paid now.
     /// </summary>
-    public async Task GrantOpenRenewals(string provider, string subscriptionId, int userId, string paymentId)
+    public async Task GrantOpenRenewals(string provider, string subscriptionId, int userId, string paymentId, DateTime paidAt)
     {
         await using var lease = Borrow();
-        var since = await CurrentCycleStart(lease.Db, provider, subscriptionId, userId, paymentId);
-        var open = OpenRenewals(lease.Db, provider, subscriptionId, userId);
-        await GrantFailedRenewals(since == null ? open : open.Where(r => r.CreatedAt > since));
+        var since = await CurrentCycleStart(lease.Db, provider, subscriptionId, userId, paymentId, paidAt);
+        var open = OpenRenewals(lease.Db, provider, subscriptionId, userId).Where(r => r.CreatedAt <= paidAt);
+        await GrantFailedRenewals(since == null ? open : open.Where(r => r.CreatedAt > since), paidAt);
     }
 
-    /// <summary>When the unpaid cycle began: the later of the previous paid sale (not this one, on a retried webhook) and the last grant</summary>
+    /// <summary>When the unpaid cycle began: the last recorded sale or grant before this sale.</summary>
     private static async Task<DateTime?> CurrentCycleStart(PaymentContext db, string provider, string subscriptionId, int userId,
-        string paymentId)
+        string paymentId, DateTime paidAt)
     {
         var lastSale = await db.PaymentRecords
             .Where(p => p.Provider == provider && p.IsSubscriptionPayment && p.ExternalTransactionId == subscriptionId
-                && p.ExternalOrderId != paymentId)
+                && p.ExternalOrderId != paymentId && p.PaidAt < paidAt)
             .MaxAsync(p => (DateTime?)p.PaidAt);
         var lastGrant = await db.PaymentRequests
-            .Where(r => r.Provider == provider && r.RenewalSubscriptionId == subscriptionId && EF.Property<int?>(r, "UserId") == userId)
+            .Where(r => r.Provider == provider && r.RenewalSubscriptionId == subscriptionId
+                && EF.Property<int?>(r, "UserId") == userId && r.GrantedAt < paidAt)
             .MaxAsync(r => r.GrantedAt);
         return lastGrant == null || lastSale > lastGrant ? lastSale : lastGrant;
     }
@@ -272,6 +278,9 @@ public class PaymentAttemptService
         var reason = (PaymentFailureReason?)failure.Reason;
         var code = Cut(failure.Code, CodeLength);
         var declineCode = Cut(failure.DeclineCode, CodeLength);
+        // A webhook without details can establish a failure but adds no evidence about an existing reason.
+        if (reason == PaymentFailureReason.Unknown && code == null && declineCode == null)
+            rows = rows.Where(r => r.FailureReason == null || r.FailureReason == PaymentFailureReason.Unknown);
         var country = failure.Country?.ToUpperInvariant();
         return rows.ExecuteUpdateAsync(s =>
         {
@@ -303,9 +312,9 @@ public class PaymentAttemptService
         .Where(r => r.GrantedAt == null && r.State != Status.REFUND_PENDING)
         .ExecuteUpdateAsync(s => s.SetProperty(r => r.GrantedAt, DateTime.UtcNow).SetProperty(r => r.UpdatedAt, DateTime.UtcNow));
 
-    private static Task<int> GrantFailedRenewals(IQueryable<PaymentRequest> rows) => rows
+    private static Task<int> GrantFailedRenewals(IQueryable<PaymentRequest> rows, DateTime? paidAt = null) => rows
         .Where(r => r.State == Status.FAILED && r.GrantedAt == null)
-        .ExecuteUpdateAsync(s => s.SetProperty(r => r.State, Status.PAID).SetProperty(r => r.GrantedAt, DateTime.UtcNow)
+        .ExecuteUpdateAsync(s => s.SetProperty(r => r.State, Status.PAID).SetProperty(r => r.GrantedAt, paidAt ?? DateTime.UtcNow)
             .SetProperty(r => r.UpdatedAt, DateTime.UtcNow));
 
     /// <summary>
@@ -369,7 +378,7 @@ public class PaymentAttemptService
             Amount = request.Amount ?? 0,
             Currency = IsoCurrency(request.Currency),
             State = state,
-            CreatedAt = now,
+            CreatedAt = request.OccurredAt ?? now,
             UpdatedAt = now,
             RenewalSubscriptionId = Cut(request.RenewalSubscriptionId, CodeLength),
             FailureReason = failure?.Reason,

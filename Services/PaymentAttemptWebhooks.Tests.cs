@@ -422,6 +422,26 @@ public class PaymentAttemptWebhookTests : DirectSubscriptionTestBase
         stripe.Verify(s => s.GetSubscription("sub_1"), Times.AtLeastOnce(), "the subscription was synchronized");
     }
 
+    [TestCase("subscription_create", "cs_1")]
+    [TestCase("subscription_cycle", "in_1")]
+    public async Task AStripeInvoiceWithoutErrorDetailsKeepsTheChargeFailureReason(string billingReason, string reference)
+    {
+        var request = await SeedCheckout("stripe", "cs_1", premium, 9.69m);
+        var json = InvoiceJson("in_1", billingReason, "open", request.Id);
+        var invoice = StripeInvoiceInfo.From(Newtonsoft.Json.JsonConvert.DeserializeObject<Stripe.Invoice>(json));
+        lookup.Setup(s => s.SessionIdOfPaymentIntent("pi_1")).ReturnsAsync((string)null);
+        lookup.Setup(s => s.FindInvoiceByPaymentIntent("pi_1")).ReturnsAsync(invoice);
+        lookup.Setup(s => s.GetInvoicePaymentError("in_1")).ReturnsAsync((StripePaymentError)null);
+
+        Assert.That(await PostStripe("charge.failed", Charge(reason: "insufficient_funds", customer: "\"cus_1\"")), Is.TypeOf<OkResult>());
+        Assert.That((await Row(reference)).FailureReason, Is.EqualTo(PaymentFailureReason.InsufficientFunds));
+        Assert.That(await PostStripe("invoice.payment_failed", json), Is.TypeOf<OkResult>());
+
+        var stored = await Row(reference);
+        Assert.That((stored.FailureReason, stored.ProviderDeclineCode, stored.FailedTries),
+            Is.EqualTo(((PaymentFailureReason?)PaymentFailureReason.InsufficientFunds, "insufficient_funds", 1)));
+    }
+
     [Test]
     public async Task AFailedFirstInvoiceFailsTheCheckoutAndALaterRenewalFailureIsItsOwnRequest()
     {
@@ -462,6 +482,47 @@ public class PaymentAttemptWebhookTests : DirectSubscriptionTestBase
         Assert.That(await PostStripe("invoice.payment_failed", InvoiceJson("in_2", "subscription_cycle", "open", request.Id)), Is.TypeOf<OkResult>());
 
         Assert.That((await View("in_2"))?.State, Is.Not.EqualTo(PaymentAttemptState.Failed));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task AStripePlanChangeDeclineDoesNotCreateARenewalAttempt(bool paidFirst)
+    {
+        var request = await SeedCheckout("stripe", "cs_1", premium, 9.69m);
+        Assert.That(await PostStripe("invoice.paid", InvoiceJson("in_1", "subscription_create", "paid", request.Id)), Is.TypeOf<OkResult>());
+        var failed = InvoiceJson("in_update", "subscription_update", "open", request.Id, "100");
+        var paid = InvoiceJson("in_update", "subscription_update", "paid", request.Id, "100");
+        if (paidFirst)
+        {
+            Assert.That(await PostStripe("invoice.paid", paid), Is.TypeOf<OkResult>());
+            lookup.Setup(s => s.SessionIdOfPaymentIntent("pi_1")).ReturnsAsync((string)null);
+            lookup.Setup(s => s.FindInvoiceByPaymentIntent("pi_1"))
+                .ReturnsAsync(StripeInvoiceInfo.From(Newtonsoft.Json.JsonConvert.DeserializeObject<Stripe.Invoice>(failed)));
+            Assert.That(await PostStripe("charge.failed", Charge(customer: "\"cus_1\"")), Is.TypeOf<OkResult>());
+        }
+        else
+        {
+            Assert.That(await PostStripe("invoice.payment_failed", failed), Is.TypeOf<OkResult>());
+            Assert.That(await View("in_update"), Is.Null);
+            Assert.That(await PostStripe("invoice.paid", paid), Is.TypeOf<OkResult>());
+        }
+
+        Assert.That(await db.PaymentRecords.AnyAsync(p => p.ExternalOrderId == "in_update"), Is.True);
+        Assert.That(await Grants("stripe-invoice-in_update"), Is.Zero);
+        Assert.That(await View("in_update"), Is.Null);
+        Assert.That((await View()).State, Is.EqualTo(PaymentAttemptState.Succeeded));
+        lookup.Verify(s => s.GetInvoicePaymentError("in_update"), Times.Never);
+    }
+
+    [Test]
+    public async Task AStripeFirstInvoiceDeclineDoesNotCreateARenewalAfterCheckoutWasGranted()
+    {
+        var request = await SeedCheckout("stripe", "cs_1", premium, 9.69m);
+        await attempts.Grant(request.Id);
+
+        Assert.That(await PostStripe("invoice.payment_failed", InvoiceJson("in_1", "subscription_create", "open", request.Id)), Is.TypeOf<OkResult>());
+        Assert.That(await View("in_1"), Is.Null);
+        Assert.That((await View()).State, Is.EqualTo(PaymentAttemptState.Succeeded));
     }
 
     /// <summary>Regression guard: subscriptions sold before the grant marker existed have a PAID checkout without it; their renewals are no checkout</summary>
@@ -506,7 +567,6 @@ public class PaymentAttemptWebhookTests : DirectSubscriptionTestBase
     {
         Id = "I-1", Status = "ACTIVE", BillingInfo = new PayPalBillingInfo
         {
-            FailedPaymentsCount = 1,
             LastPayment = paidBefore ? new PayPalLastPayment { Amount = new PayPalMoney { CurrencyCode = "EUR", Value = "9.69" }, Time = "2026-11-08T10:00:00Z" } : null,
             LastFailedPayment = new PayPalLastFailedPayment
             {
@@ -545,6 +605,40 @@ public class PaymentAttemptWebhookTests : DirectSubscriptionTestBase
             { ("I-1@2026-12-08T10:00:00Z", (PaymentFailureReason?)PaymentFailureReason.Declined, 1, 9.69m, Status.FAILED) }));
         Assert.That((await Row("I-1")).FailureReason, Is.Null, "the checkout is not touched");
         Assert.That((await attempts.FindCheckout("paypal", null, "I-1")).Id, Is.EqualTo(request.Id), "the checkout lookup never takes the renewal");
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task ALatePayPalFailureDoesNotCreateAFailedAttemptAfterPayment(bool hasFailureDetails)
+    {
+        var request = await SeedCheckout("paypal", "I-1", premium, 9.69m);
+        await attempts.Grant(request.Id);
+        var remote = FailedPayPal(paidBefore: true);
+        remote.BillingInfo.LastPayment.Time = "2026-12-08T11:00:00Z";
+        if (!hasFailureDetails)
+            remote.BillingInfo.LastFailedPayment = null;
+        var controller = Webhooks(PayPalService(remote, out _));
+
+        await controller.RecordPayPalSubscriptionPaymentFailed("I-1", "2026-12-08T10:00:01Z");
+
+        Assert.That(await db.PaymentRequests.CountAsync(), Is.EqualTo(1));
+        Assert.That((await View("I-1")).State, Is.EqualTo(PaymentAttemptState.Succeeded));
+    }
+
+    [Test]
+    public async Task ALatePayPalSaleDoesNotSucceedAFailureFromALaterBillingCycle()
+    {
+        var buyer = await FailPayPalRenewals("previous", "later");
+        await Age("I-1@previous", TimeSpan.FromDays(31));
+        await Age("I-1@later", TimeSpan.FromDays(1));
+        var subscription = new UserSubscription { ExternalId = "I-1", ProviderSlug = "paypal", User = buyer, Product = premium };
+        var sale = new SubscriptionPaymentOutcome(subscription, premium, "SALE-2", 9.69m, "EUR", "DE",
+            null, null, null, DateTime.UtcNow.AddDays(-30), IsRenewal: true);
+
+        await Webhooks().RecordSubscriptionAttemptSuccess(sale, "paypal", null);
+
+        Assert.That((await View("I-1@previous")).State, Is.EqualTo(PaymentAttemptState.Succeeded));
+        Assert.That((await View("I-1@later")).State, Is.EqualTo(PaymentAttemptState.Failed));
     }
 
     [Test]
@@ -774,6 +868,62 @@ public class PaymentAttemptWebhookTests : DirectSubscriptionTestBase
         var row = await db.PaymentRequests.AsNoTracking().Include(r => r.User).Include(r => r.ProductId).SingleAsync();
         Assert.That((row.SessionId, row.State, row.User?.Id, row.ProductId?.Id),
             Is.EqualTo(("inv-1", Status.FAILED, (int?)buyer.Id, (int?)premiumPlus.Id)));
+    }
+
+    [TestCase(false, PaymentRecordStatus.Confirmed, null)]
+    [TestCase(false, PaymentRecordStatus.Refunded, null)]
+    [TestCase(true, PaymentRecordStatus.Confirmed, PaymentAttemptState.Succeeded)]
+    [TestCase(true, PaymentRecordStatus.PartiallyRefunded, PaymentAttemptState.Succeeded)]
+    [TestCase(true, PaymentRecordStatus.Refunded, PaymentAttemptState.Refunded)]
+    public async Task ALateLemonSqueezyFailureKeepsTheRecordedOutcome(bool previousFailure, PaymentRecordStatus recordedStatus,
+        PaymentAttemptState? expected)
+    {
+        var buyer = await users.GetOrCreate("buyer");
+        var signed = SignedCustomData(true, buyer.ExternalId, premium.Id);
+        if (previousFailure)
+            Assert.That(await PostLemonSqueezy("subscription_payment_failed", signed, LemonSqueezyFailedInvoice), Is.TypeOf<OkResult>());
+        await RecordLemonInvoice(buyer, recordedStatus);
+
+        Assert.That(await PostLemonSqueezy("subscription_payment_failed", signed, LemonSqueezyFailedInvoice), Is.TypeOf<OkResult>());
+
+        Assert.That((await View("inv-1"))?.State, Is.EqualTo(expected));
+    }
+
+    [TestCase(true, true, PaymentAttemptState.Refunded)]
+    [TestCase(true, false, PaymentAttemptState.Refunded)]
+    [TestCase(false, true, PaymentAttemptState.Succeeded)]
+    public async Task ALemonSqueezyRefundKeepsItsOutcomeAfterThePaidWebhookReplays(bool fullyRefunded, bool paymentRecorded,
+        PaymentAttemptState expected)
+    {
+        var buyer = await users.GetOrCreate("buyer");
+        var signed = SignedCustomData(true, buyer.ExternalId, premium.Id);
+        var paid = LemonSqueezyFailedInvoice.Replace("pending", "paid");
+        var refunded = fullyRefunded ? "refunded" : "partial_refund";
+        var refundedAmount = fullyRefunded ? 1199 : 500;
+        var refund = $$$"""{"type":"subscription-invoices","id":"inv-1","attributes":{"subscription_id":2368206,"billing_reason":"updated","status":"{{{refunded}}}","total":1199,"refunded_amount":{{{refundedAmount}}},"currency":"USD"}}""";
+        Assert.That(await PostLemonSqueezy("subscription_payment_failed", signed, LemonSqueezyFailedInvoice), Is.TypeOf<OkResult>());
+        if (paymentRecorded)
+        {
+            await RecordLemonInvoice(buyer, PaymentRecordStatus.Confirmed);
+            Assert.That(await PostLemonSqueezy("subscription_payment_recovered", signed, paid), Is.TypeOf<OkResult>());
+            Assert.That((await View("inv-1")).State, Is.EqualTo(PaymentAttemptState.Succeeded));
+        }
+
+        Assert.That(await PostLemonSqueezy("subscription_payment_refunded", signed, refund), Is.TypeOf<OkResult>());
+        Assert.That((await View("inv-1")).State, Is.EqualTo(expected));
+        Assert.That(await PostLemonSqueezy("subscription_payment_recovered", signed, paid), Is.TypeOf<OkResult>());
+        Assert.That((await View("inv-1")).State, Is.EqualTo(expected));
+    }
+
+    private Task RecordLemonInvoice(User buyer, PaymentRecordStatus status)
+    {
+        db.PaymentRecords.Add(new PaymentRecord
+        {
+            UserId = buyer.Id, ExternalUserId = buyer.ExternalId, Provider = "lemonsqueezy", IsSubscriptionPayment = true,
+            ExternalOrderId = "ls-invoice-inv-1", ExternalTransactionId = "inv-1", Currency = "USD", GrossAmount = 11.99m,
+            PaidAt = DateTime.UtcNow, RecordedAt = DateTime.UtcNow, Status = status
+        });
+        return db.SaveChangesAsync();
     }
 
     [Test]

@@ -2,7 +2,7 @@ using System;
 
 namespace Coflnet.Payments.Models;
 
-/// <summary>Where a payment attempt is. Succeeded and RefundPending are final.</summary>
+/// <summary>Where a payment attempt is. Succeeded, RefundPending and Refunded end checkout polling.</summary>
 public enum PaymentAttemptState
 {
     /// <summary>The checkout was opened, nothing is known about the payment yet</summary>
@@ -20,7 +20,9 @@ public enum PaymentAttemptState
     /// <summary>The buyer or the provider canceled it</summary>
     Canceled,
     /// <summary>Money was taken but can not be fulfilled (e.g. unsupported country); it is refunded manually</summary>
-    RefundPending
+    RefundPending,
+    /// <summary>The payment was refunded in full.</summary>
+    Refunded
 }
 
 /// <summary>What the buyer tried to pay for.</summary>

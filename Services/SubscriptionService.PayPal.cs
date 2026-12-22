@@ -451,7 +451,7 @@ public partial class SubscriptionService
     /// </summary>
     private static bool IsPastApproval(string status) => status is "ACTIVE" or "SUSPENDED" or "CANCELLED" or "EXPIRED";
 
-    private static DateTime? ParseTime(string time) =>
+    internal static DateTime? ParseTime(string time) =>
         DateTime.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var parsed)
             ? parsed : null;
 

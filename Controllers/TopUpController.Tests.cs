@@ -204,6 +204,21 @@ public class TopUpControllerTests
         });
     }
 
+    [TestCase("GB", "BT1 1AA", false, false)]
+    [TestCase("IE", " bt11aa", false, false)]
+    [TestCase("GB", "BT1 1AA", true, true)]
+    [TestCase("GB", "SW1A 1AA", false, true)]
+    [TestCase("GB", null, false, true)]
+    public void StripeUsesTheBillingPostcodeForDirectPurchases(string cardCountry, string postcode, bool managed, bool accepted)
+    {
+        var session = new Stripe.Checkout.Session
+        {
+            CustomerDetails = new() { Address = new() { Country = "GB", PostalCode = postcode } },
+            ManagedPayments = new() { Enabled = managed }
+        };
+        Assert.That(CallbackController.AcceptsStripeCheckout(cardCountry, session), Is.EqualTo(accepted));
+    }
+
     [Test]
     public void BlockedCountriesAreConfigurable()
     {
