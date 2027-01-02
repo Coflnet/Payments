@@ -314,6 +314,8 @@ namespace Payments.Controllers
                 return BadRequest("provider is required");
             if (reference == null || reference.Length is 0 or > MaxEvidenceReferences)
                 return BadRequest($"1 to {MaxEvidenceReferences} references are required");
+            if (reference.Any(string.IsNullOrWhiteSpace))
+                return BadRequest("a reference must not be empty");
 
             return Ok(await _db.PaymentRecords
                 .Where(r => r.Provider == provider && reference.Contains(r.ExternalOrderId))

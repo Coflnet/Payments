@@ -218,6 +218,20 @@ public class RevenueExportTests : DirectSubscriptionTestBase
         Assert.That(result.Result, Is.TypeOf<BadRequestObjectResult>());
     }
 
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase(" ")]
+    public async Task EvidenceRejectsAnEmptyReferenceInsteadOfReturningPaymentsWithoutAnId(string empty)
+    {
+        await users.GetOrCreate("buyer");
+        db.PaymentRecords.Add(Record(null, provider: "paypal"));
+        await db.SaveChangesAsync();
+
+        var result = await Controller().GetPaymentEvidence("paypal", ["SALE-1", empty]);
+
+        Assert.That(result.Result, Is.TypeOf<BadRequestObjectResult>());
+    }
+
     [Test]
     public async Task JsonEndpointsExposeTheSameFields()
     {
