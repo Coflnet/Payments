@@ -3,8 +3,8 @@
 Lemon Squeezy is deprecated. New subscriptions (4, 13 or 52 week periods; Premium and Premium+; single and slot bundles such as
 `l_premium-slots-4`) go to:
 
-- direct Stripe and PayPal for `SUBSCRIPTIONS:DIRECT_COUNTRIES` (EU-27, GB, US, IQ by default), Coflnet handles the VAT (US: only up to
-  the cap below, per state);
+- direct Stripe and PayPal for `SUBSCRIPTIONS:DIRECT_COUNTRIES` (EU-27, GB, US, IQ, GL, GG, YT, JE, LK, FO, FK, CR, AR by
+  default), Coflnet handles the VAT (US: only up to the cap below, per state);
 - Stripe Managed Payments (Stripe is merchant of record) in the countries Stripe covers for tax (`SUBSCRIPTIONS:MANAGED_COUNTRIES`,
   see below). Countries covered by neither get Lemon Squeezy while it is enabled, otherwise no provider.
 
@@ -167,7 +167,7 @@ Plan prices (e.g. `l_premium` 9.69 EUR per 4 weeks) are NET, as they were with L
 - Stripe receipts show the VAT: direct sessions attach an inclusive manual tax rate (display name "VAT", jurisdiction = the country, the
   configured rate; `StripeSubscriptionGateway.EnsureVatTaxRate` creates it once per country and rate, found again by its
   `coflnet_vat` metadata) to the gross price line, so receipts show rate and amount while the charged total stays the gross price.
-  Not on Managed Payments sessions (not allowed there, Stripe taxes) and not for rate 0 (US, IQ).
+  Not on Managed Payments sessions (not allowed there, Stripe taxes) and not for rate 0 (US, IQ and the nine countries listed after it above).
 - Rates come from `EXPERT_CONFIG:VAT_RATE_BASIS_POINTS:{ISO country}` (the same keys TransactionService uses for expert quotes; defaults in
   `appsettings.json`). The US defaults to 0 without a key (one-time Stripe/PayPal purchases do not collect US sales tax either). Any
   other direct country without a rate is refused (error log, `GET /TopUp/subscribe/providers` and `discount/auto` do not list the direct
@@ -179,8 +179,8 @@ Plan prices (e.g. `l_premium` 9.69 EUR per 4 weeks) are NET, as they were with L
   shares are based on the net price.
 - The payment event states how tax relates to its amounts (`SubscriptionEventTerms`; purchase confirmations print it, PAngV):
   `TaxTreatment` for `PayedAmount` and `RenewalTaxTreatment` for `SubscriptionRenewalAmount` are `included` (direct with VAT, plus
-  `TaxAmount`, `TaxCountry`, `VatRateBasisPoints`) or `none` (direct at rate 0: the US and Iraq). Managed Payments: the paid amount is
-  `included` (amount_paid is the whole charge; `TaxAmount` only when Stripe reports tax on the invoice), the renewal price follows the
+  `TaxAmount`, `TaxCountry`, `VatRateBasisPoints`) or `none` (direct at rate 0: the US, Iraq and the nine countries listed after it above).
+  Managed Payments: the paid amount is `included` (amount_paid is the whole charge; `TaxAmount` only when Stripe reports tax on the invoice), the renewal price follows the
   Stripe price's `tax_behavior` (`exclusive`/unknown: `net`, `inclusive`: `included`). Null on other events: no claim.
 - Stripe amounts are converted with `StripeAmounts.FromMinorUnits` (zero-decimal currencies such as JPY are whole units).
 - The VAT country is fixed at checkout for the subscription's lifetime: the Stripe checkout metadata country, for PayPal the
