@@ -297,6 +297,31 @@ namespace Payments.Controllers
         }
 
         /// <summary>
+        /// Amount and country evidence of the given payments, in every status. For the bookkeeping, which knows the payment ids of
+        /// the provider: it gets no customer data and no other payment.
+        /// </summary>
+        /// <param name="provider">Payment provider slug (e.g. "paypal")</param>
+        /// <param name="reference">Payment ids of the provider, repeated, at most 100</param>
+        /// <returns>The records found; an unknown id has none</returns>
+        [HttpGet]
+        [Route("transactions/evidence")]
+        public async Task<ActionResult<List<PaymentEvidenceExport>>> GetPaymentEvidence(
+            [FromQuery] string provider,
+            [FromQuery] string[] reference
+        )
+        {
+            if (string.IsNullOrWhiteSpace(provider))
+                return BadRequest("provider is required");
+            if (reference == null || reference.Length is 0 or > MaxEvidenceReferences)
+                return BadRequest($"1 to {MaxEvidenceReferences} references are required");
+
+            return Ok(await _db.PaymentRecords
+                .Where(r => r.Provider == provider && reference.Contains(r.ExternalOrderId))
+                .Select(EvidenceProjection)
+                .ToListAsync());
+        }
+
+        /// <summary>
         /// Get detailed transaction data with optional CSV export format
         /// </summary>
         /// <param name="startDate">Start date</param>
@@ -354,6 +379,22 @@ namespace Payments.Controllers
                 return StatusCode(500, new { error = "Failed to export transactions" });
             }
         }
+
+        private const int MaxEvidenceReferences = 100;
+
+        private static readonly System.Linq.Expressions.Expression<Func<PaymentRecord, PaymentEvidenceExport>> EvidenceProjection = r =>
+            new PaymentEvidenceExport
+            {
+                ExternalReference = r.ExternalOrderId,
+                UserCountry = r.Country ?? "UNKNOWN",
+                BillingCountry = r.Provider == "paypal" ? null : r.BillingCountry,
+                PaymentMethodCountry = r.PaymentMethodCountry,
+                PayerCountry = r.Provider == "paypal" ? r.BillingCountry : null,
+                Amount = r.GrossAmount,
+                Currency = r.Currency,
+                Timestamp = r.PaidAt,
+                IsSubscriptionPayment = r.IsSubscriptionPayment
+            };
 
         /// <summary>
         /// The export row of a payment record. Subscription mode: Stripe/PayPal sales are "direct" (Coflnet remits the
