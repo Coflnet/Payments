@@ -11,7 +11,7 @@ namespace Coflnet.Payments.Services.Subscriptions;
 /// </summary>
 public enum StripeCheckoutMode
 {
-    /// <summary>Coflnet is the seller and handles VAT (EU, UK, US by default)</summary>
+    /// <summary>Coflnet is the seller and handles VAT (EU, UK, US, Iraq by default)</summary>
     Direct,
     /// <summary>Stripe Managed Payments: Stripe (Link) is merchant of record and remits the tax</summary>
     Managed
@@ -27,7 +27,7 @@ public record SubscriptionProviderOption(string Provider, string Mode);
 /// <summary>
 /// Single place deciding which subscription providers apply to a buyer country.
 /// Config:
-/// SUBSCRIPTIONS:DIRECT_COUNTRIES (comma separated, default EU-27 + GB + US) get direct Stripe/PayPal,
+/// SUBSCRIPTIONS:DIRECT_COUNTRIES (comma separated, default EU-27 + GB + US + IQ) get direct Stripe/PayPal,
 /// all other countries get Stripe Managed Payments, but only those Stripe covers for tax (SUBSCRIPTIONS:MANAGED_COUNTRIES);
 /// SUBSCRIPTIONS:MANAGED_BLOCKED_COUNTRIES (default BY) removes countries from Managed Payments for non-tax reasons (sanctions);
 /// SUBSCRIPTIONS:STRIPE_DIRECT_ENABLED, SUBSCRIPTIONS:STRIPE_MANAGED_ENABLED, SUBSCRIPTIONS:PAYPAL_ENABLED (default false)
@@ -41,9 +41,9 @@ public record SubscriptionProviderOption(string Provider, string Mode);
 /// </summary>
 public class SubscriptionRouting
 {
-    /// <summary>EU-27, United Kingdom and United States</summary>
+    /// <summary>EU-27, United Kingdom, United States and Iraq (no VAT there; owner decision 2027-01-02)</summary>
     public const string DefaultDirectCountries =
-        "AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,GB,US";
+        "AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,GB,US,IQ";
 
     /// <summary>
     /// Countries blocked for Stripe Managed Payments although Stripe covers their tax. Belarus (owner decision 2026-11-18):

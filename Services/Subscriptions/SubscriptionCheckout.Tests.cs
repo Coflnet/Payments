@@ -618,6 +618,26 @@ public class SubscriptionCheckoutTests
         }
     }
 
+    /// <summary>
+    /// Iraq is sold to directly at 0% VAT. Regression: it was neither direct nor covered by Managed Payments, so its buyers only had
+    /// Lemon Squeezy. Uses the shipped rates: a default direct country without one would silently get no direct provider.
+    /// </summary>
+    [Test]
+    public void ShippedConfigSellsDirectlyToIraqWithoutVatAndHasARateForEveryDirectCountry()
+    {
+        var routing = new SubscriptionRouting(new ConfigurationBuilder()
+            .AddJsonFile(System.IO.Path.Combine(AppContext.BaseDirectory, "appsettings.json"))
+            .AddInMemoryCollection(new Dictionary<string, string>
+            {
+                ["SUBSCRIPTIONS:STRIPE_DIRECT_ENABLED"] = "true", ["SUBSCRIPTIONS:PAYPAL_ENABLED"] = "true"
+            }).Build());
+        Assert.That(routing.Tax.RateFor("IQ"), Is.Zero);
+        Assert.That(routing.ProvidersFor("IQ").Select(p => p.Provider + ":" + p.Mode), Is.EqualTo(new[] { "stripe:direct", "paypal:direct" }));
+        Assert.That(routing.AllowsLemonSqueezyCheckout("IQ"), Is.False);
+        Assert.That(SalesRestrictions.DoWeSellTo("IQ", null), Is.True, "the paid invoice is accepted too");
+        Assert.That(routing.DirectCountriesWithoutVatRate(), Is.Empty);
+    }
+
     [Test]
     public void LemonSqueezyIsOnlyTheFallback()
     {
