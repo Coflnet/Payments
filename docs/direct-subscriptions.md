@@ -373,6 +373,10 @@ same fields (`/transactions` has never filtered by status).
   payments of other merchants of record (`lemonsqueezy`, `googlepay`), empty for
   everything that is not a subscription payment. `PayerCountry` is PayPal only (see above); `BillingCountry` is Stripe's billing address only.
 
+`GET /RevenueExport/transactions/evidence?provider=paypal&reference=SALE1&reference=SALE2` is for the bookkeeping: it returns only the payments whose
+provider ids are given (1 to 100), in every status, with amount, currency, time, the countries and the subscription flag. It carries no customer
+data (no user id, e-mail, name, IP address or postal code). An id without a payment record has no row.
+
 ### Price changes made outside this service
 
 Every direct renewal must charge exactly the agreed `PriceCents`; otherwise it is refused after the buyer paid (marked for a manual

@@ -183,6 +183,56 @@ public class RevenueExportTests : DirectSubscriptionTestBase
     }
 
     [Test]
+    public async Task EvidenceReturnsOnlyTheRequestedPaymentsOfTheProvider()
+    {
+        await SeedAllStatuses();
+
+        var result = await Controller().GetPaymentEvidence("paypal", ["SALE-1", "in_ok", "UNKNOWN-1"]);
+
+        var rows = (List<PaymentEvidenceExport>)((OkObjectResult)result.Result).Value;
+        Assert.That(rows, Has.Count.EqualTo(1));
+        var row = rows[0];
+        Assert.That((row.ExternalReference, row.UserCountry, row.PayerCountry, row.BillingCountry, row.PaymentMethodCountry),
+            Is.EqualTo(("SALE-1", "DE", "AT", (string)null, "FR")));
+        Assert.That((row.Amount, row.Currency, row.IsSubscriptionPayment), Is.EqualTo((11.53m, "EUR", true)));
+    }
+
+    [Test]
+    public void EvidenceCarriesNoCustomerData()
+    {
+        string[] expected = ["Amount", "BillingCountry", "Currency", "ExternalReference", "IsSubscriptionPayment", "PayerCountry",
+            "PaymentMethodCountry", "Timestamp", "UserCountry"];
+
+        Assert.That(typeof(PaymentEvidenceExport).GetProperties().Select(p => p.Name).Order(), Is.EqualTo(expected));
+    }
+
+    [TestCase(null, 1)]
+    [TestCase("paypal", 0)]
+    [TestCase("paypal", 101)]
+    public async Task EvidenceNeedsAProviderAndOneToHundredReferences(string provider, int count)
+    {
+        var references = Enumerable.Range(0, count).Select(i => $"SALE-{i}").ToArray();
+
+        var result = await Controller().GetPaymentEvidence(provider, references);
+
+        Assert.That(result.Result, Is.TypeOf<BadRequestObjectResult>());
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase(" ")]
+    public async Task EvidenceRejectsAnEmptyReferenceInsteadOfReturningPaymentsWithoutAnId(string empty)
+    {
+        await users.GetOrCreate("buyer");
+        db.PaymentRecords.Add(Record(null, provider: "paypal"));
+        await db.SaveChangesAsync();
+
+        var result = await Controller().GetPaymentEvidence("paypal", ["SALE-1", empty]);
+
+        Assert.That(result.Result, Is.TypeOf<BadRequestObjectResult>());
+    }
+
+    [Test]
     public async Task JsonEndpointsExposeTheSameFields()
     {
         await SeedAllStatuses();
