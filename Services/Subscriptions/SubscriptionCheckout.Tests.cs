@@ -619,11 +619,20 @@ public class SubscriptionCheckoutTests
     }
 
     /// <summary>
-    /// Iraq is sold to directly at 0% VAT. Regression: it was neither direct nor covered by Managed Payments, so its buyers only had
-    /// Lemon Squeezy. Uses the shipped rates: a default direct country without one would silently get no direct provider.
+    /// Iraq and nine more countries are sold to directly at 0% VAT. Regression: they were neither direct nor
+    /// covered by Managed Payments, so their buyers only had Lemon Squeezy. Uses the shipped rates: a default direct country without one would silently get no direct provider.
     /// </summary>
-    [Test]
-    public void ShippedConfigSellsDirectlyToIraqWithoutVatAndHasARateForEveryDirectCountry()
+    [TestCase("IQ")]
+    [TestCase("GL")]
+    [TestCase("GG")]
+    [TestCase("YT")]
+    [TestCase("JE")]
+    [TestCase("LK")]
+    [TestCase("FO")]
+    [TestCase("FK")]
+    [TestCase("CR")]
+    [TestCase("AR")]
+    public void ShippedConfigSellsDirectlyWithoutVatAndHasARateForEveryDirectCountry(string country)
     {
         var routing = new SubscriptionRouting(new ConfigurationBuilder()
             .AddJsonFile(System.IO.Path.Combine(AppContext.BaseDirectory, "appsettings.json"))
@@ -631,10 +640,10 @@ public class SubscriptionCheckoutTests
             {
                 ["SUBSCRIPTIONS:STRIPE_DIRECT_ENABLED"] = "true", ["SUBSCRIPTIONS:PAYPAL_ENABLED"] = "true"
             }).Build());
-        Assert.That(routing.Tax.RateFor("IQ"), Is.Zero);
-        Assert.That(routing.ProvidersFor("IQ").Select(p => p.Provider + ":" + p.Mode), Is.EqualTo(new[] { "stripe:direct", "paypal:direct" }));
-        Assert.That(routing.AllowsLemonSqueezyCheckout("IQ"), Is.False);
-        Assert.That(SalesRestrictions.DoWeSellTo("IQ", null), Is.True, "the paid invoice is accepted too");
+        Assert.That(routing.Tax.RateFor(country), Is.Zero);
+        Assert.That(routing.ProvidersFor(country).Select(p => p.Provider + ":" + p.Mode), Is.EqualTo(new[] { "stripe:direct", "paypal:direct" }));
+        Assert.That(routing.AllowsLemonSqueezyCheckout(country), Is.False);
+        Assert.That(SalesRestrictions.DoWeSellTo(country, null), Is.True, "the paid invoice is accepted too");
         Assert.That(routing.DirectCountriesWithoutVatRate(), Is.Empty);
     }
 

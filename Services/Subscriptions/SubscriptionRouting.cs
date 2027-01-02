@@ -11,7 +11,7 @@ namespace Coflnet.Payments.Services.Subscriptions;
 /// </summary>
 public enum StripeCheckoutMode
 {
-    /// <summary>Coflnet is the seller and handles VAT (EU, UK, US, Iraq by default)</summary>
+    /// <summary>Coflnet is the seller and handles VAT (EU, UK, US, Iraq and nine more 0% countries by default)</summary>
     Direct,
     /// <summary>Stripe Managed Payments: Stripe (Link) is merchant of record and remits the tax</summary>
     Managed
@@ -27,7 +27,7 @@ public record SubscriptionProviderOption(string Provider, string Mode);
 /// <summary>
 /// Single place deciding which subscription providers apply to a buyer country.
 /// Config:
-/// SUBSCRIPTIONS:DIRECT_COUNTRIES (comma separated, default EU-27 + GB + US + IQ) get direct Stripe/PayPal,
+/// SUBSCRIPTIONS:DIRECT_COUNTRIES (comma separated, default <see cref="DefaultDirectCountries"/>) get direct Stripe/PayPal,
 /// all other countries get Stripe Managed Payments, but only those Stripe covers for tax (SUBSCRIPTIONS:MANAGED_COUNTRIES);
 /// SUBSCRIPTIONS:MANAGED_BLOCKED_COUNTRIES (default BY) removes countries from Managed Payments for non-tax reasons (sanctions);
 /// SUBSCRIPTIONS:STRIPE_DIRECT_ENABLED, SUBSCRIPTIONS:STRIPE_MANAGED_ENABLED, SUBSCRIPTIONS:PAYPAL_ENABLED (default false)
@@ -41,9 +41,15 @@ public record SubscriptionProviderOption(string Provider, string Mode);
 /// </summary>
 public class SubscriptionRouting
 {
-    /// <summary>EU-27, United Kingdom, United States and Iraq (no VAT there; owner decision 2027-01-02)</summary>
+    /// <summary>
+    /// EU-27, United Kingdom, United States and, without VAT (owner decisions 2027-01-02), Iraq and nine countries Managed
+    /// Payments does not cover: no VAT there (GL, GG, YT), no duty to register found (FK), none below a yearly amount of
+    /// sales (JE GBP 300,000, LK LKR 60m or 15m a quarter, FO DKK 50,000), or the tax is collected by the card issuer or
+    /// owed by the buyer (CR, AR). Check the amounts again when sales there grow.
+    /// </summary>
     public const string DefaultDirectCountries =
-        "AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,GB,US,IQ";
+        "AT,BE,BG,HR,CY,CZ,DK,EE,FI,FR,DE,GR,HU,IE,IT,LV,LT,LU,MT,NL,PL,PT,RO,SK,SI,ES,SE,GB,US,IQ,"
+        + "GL,GG,YT,JE,LK,FO,FK,CR,AR";
 
     /// <summary>
     /// Countries blocked for Stripe Managed Payments although Stripe covers their tax. Belarus (owner decision 2026-11-18):
